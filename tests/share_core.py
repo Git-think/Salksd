@@ -7,6 +7,7 @@ isolate UUID revocation; this is not a test of the production Reality handshake.
 """
 import argparse
 import copy
+import hashlib
 import http.server
 import json
 import os
@@ -46,8 +47,14 @@ def main():
     removed = json.loads(stored_read((state / 'server.json')))
     bundle = json.loads(stored_read((state / 'share-active-bundle.json')))
     accounts = {'owner': json.loads(bundle['content']['p08'])}
-    for number, share in enumerate(bundle['shares'].values(), 1):
-        accounts['share' + str(number)] = json.loads(share['content']['p08'])
+    renewed = json.loads(stored_read(state / 'share-renewed-server.json'))
+    old_token = next(row['token'] for row in bundle['share_index'] if row['id'] == 'a' * 32)
+    renewed_key = hashlib.sha256(old_token.encode()).hexdigest()
+    for number, (key, share) in enumerate(bundle['shares'].items(), 1):
+        account = 'share' + str(number)
+        accounts[account] = json.loads(share['content']['p08'])
+        if key == renewed_key:
+            renewed_account = account
     assert len(accounts) == 3
     protocols = ['tuic', 'hysteria2', 'vless']
     ports = {p: free_port() for p in protocols}
@@ -78,7 +85,7 @@ def main():
     threading.Thread(target=web.serve_forever, daemon=True).start()
     results = []
     try:
-        for phase, source in [('active', active), ('removed', removed)]:
+        for phase, source in [('active', active), ('removed', removed), ('renewed', renewed)]:
             inbounds = []
             for inbound in source['inbounds']:
                 protocol = inbound['type']
@@ -113,7 +120,7 @@ def main():
                                     'http://127.0.0.1:' + str(web.server_port) + '/'],
                                     capture_output=True, env=env)
                                 connected = result.returncode == 0 and result.stdout == b'SHARE_AUTH_OK'
-                                expected = phase == 'active' or account == 'owner'
+                                expected = phase == 'active' or account == 'owner' or (phase == 'renewed' and account == renewed_account)
                                 assert connected == expected, 'unexpected authentication result: ' + tag
                                 results.append({'phase': phase, 'account': account, 'protocol': protocol,
                                                 'connected': connected, 'passed': True})

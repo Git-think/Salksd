@@ -136,6 +136,17 @@ secure_share_edit() (
           '. + [{id:$request[0].id,token:$token,label:$request[0].label,created_at:$now,
             expires_at:($now+$request[0].duration),revoked_at:0,vless_uuid:$v,tuic_uuid:$t,
             tuic_password:$tp,hy2_password:$hp}]' "$SECURE_STATE/shares.json" > "$next" || return 1
+    elif [[ "$action" == --share-renew ]]; then
+        # Compare the expiry the owner saw. Replaying the same request cannot add time twice.
+        secure_jq -e --slurpfile req "$request" --slurpfile retired "$SECURE_STATE/share-retired.json" --argjson now "$now" '
+          $req[0] as $r |
+          if (($r.share_id|test("^[0-9a-f]{32}$")) and ($r.previous_expiry|type)=="number" and
+              ($r.duration|type)=="number" and $r.duration>=60 and $r.duration<=31622400 and
+              ($r.duration|floor)==$r.duration and ($r.duration%60)==0 and
+              all($retired[0][]; .id!=$r.share_id) and
+              any(.[]; .id==$r.share_id and .revoked_at==0 and .expires_at==$r.previous_expiry))
+          then map(if .id==$r.share_id then .expires_at=(([.expires_at,$now]|max)+$r.duration) else . end)
+          else error("share cannot be renewed") end' "$SECURE_STATE/shares.json" > "$next" || return 1
     elif [[ "$action" == --share-revoke ]]; then
         id=$(secure_jq -er '.share_id|select(test("^[0-9a-f]{32}$"))' "$request") || return 1
         secure_jq -e --arg id "$id" 'any(.[];.id==$id)' "$SECURE_STATE/shares.json" >/dev/null || return 1
@@ -148,6 +159,36 @@ secure_share_edit() (
     chmod 600 "$next" || return 1
     secure_store "$next" "$SECURE_STATE/shares.json"
 )
+
+secure_renewal_published() {
+    local request=$1 bundle="$FILE_PATH/.salksd-data/bundle.json" hash
+    hash=$(set -o pipefail; secure_jq -ej --slurpfile req "$request" '
+      .[] | select(.id==$req[0].share_id) | .token' "$SECURE_STATE/shares.json" | openssl dgst -sha256 -r) || return 1
+    hash=${hash%% *}
+    [[ "$hash" =~ ^[0-9a-f]{64}$ ]] || return 1
+    secure_jq -e --slurpfile req "$request" --arg key "$hash" '.shares[$key].expires_at as $end |
+      ($end|type)=="number" and $end>now and any(.share_index[];
+        .id==$req[0].share_id and .revoked_at==0 and .expires_at==$end)' "$bundle" >/dev/null
+}
+
+secure_rollback_renewal() {
+    # Called with the operation lock held. Reapply the old ledger before starting a core.
+    local phase=$1 bundle=$2 restored=0
+    shift 2
+    if ! mv -f "$SECURE_STATE/operation.lock/ledger" "$SECURE_STATE/shares.json"; then
+        secure_stop_managed || :
+        return 1
+    fi
+    if [[ "$phase" == ledger ]]; then
+        # Preflight can materialize a private key before a download or check fails.
+        if (( $# )); then rm -f -- "$@" || return 1; fi
+        return 0
+    fi
+    mv -f "$bundle" "$FILE_PATH/.salksd-data/bundle.json" || restored=1
+    cp -p "$SECURE_BACKUP/current" "$SECURE_STATE/current.new" && mv "$SECURE_STATE/current.new" "$SECURE_STATE/current" || restored=1
+    secure_recover_operation --share-renew || return 1
+    return "$restored"
+}
 
 secure_shares_apply() {
     local config=$1 next

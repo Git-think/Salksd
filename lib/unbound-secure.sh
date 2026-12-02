@@ -491,6 +491,12 @@ secure_panel_poll() {
           keys==["action","created_at","duration","id","label"] and
           (.label|type)=="string" and (.label|length)<=80 and
           (.duration|type)=="number" and .duration>=60 and .duration<=31622400 and (.duration|floor)==.duration
+        elif .action=="share-renew" then
+          keys==["action","created_at","duration","id","previous_expiry","share_id"] and
+          (.share_id|test("^[0-9a-f]{32}$")) and
+          (.previous_expiry|type)=="number" and .previous_expiry>=0 and (.previous_expiry|floor)==.previous_expiry and
+          (.duration|type)=="number" and .duration>=60 and .duration<=31622400 and
+          (.duration|floor)==.duration and (.duration%60)==0
         elif .action=="share-revoke" or .action=="share-delete" then
           keys==["action","created_at","id","share_id"] and (.share_id|test("^[0-9a-f]{32}$"))
         elif .action=="share-prune" or .action=="backup-refresh" then
@@ -718,14 +724,24 @@ secure_replace_ports() {
 secure_operation() (
     # Invoked by the worker with --restart / --change-ports; no installer/reset path.
     umask 077
-    local action=$1 protocol=${2:-all} request=${3:-} worker_stopped=0
+    local action=$1 protocol=${2:-all} request=${3:-} worker_stopped=0 renew_phase='' renew_bundle=''
+    local temp
+    local -a renew_temporaries=()
     case "$protocol" in all|vless|tuic|hysteria2) ;; *) exit 1 ;; esac
     secure_init || exit 1
     if ! mkdir "$SECURE_STATE/operation.lock" 2>/dev/null; then
         echo '已有重启或端口操作在进行；请稍后再试。' >&2
         exit 1
     fi
-    trap 'rmdir "$SECURE_STATE/operation.lock" 2>/dev/null || :; if [[ "${worker_stopped:-0}" == 1 ]]; then secure_start_worker || :; fi' EXIT
+    trap 'if (( $? != 0 )) && [[ -n "$renew_phase" ]]; then
+            secure_rollback_renewal "$renew_phase" "$renew_bundle" "${renew_temporaries[@]}" || echo "续期恢复失败，请检查操作前备份。" >&2
+        fi
+        if [[ "$action" == --share-renew ]]; then
+            rm -f -- "$SECURE_STATE/operation.lock/ledger"
+            if [[ -n "$renew_bundle" ]]; then rm -f -- "$renew_bundle"; fi
+        fi
+        rmdir "$SECURE_STATE/operation.lock" 2>/dev/null || :
+        if [[ "${worker_stopped:-0}" == 1 ]]; then secure_start_worker || :; fi' EXIT
     load_config || exit 1
     if [[ "$action" == --backup-refresh ]]; then
         secure_backups_refresh
@@ -745,6 +761,17 @@ secure_operation() (
         --share-delete|--share-prune)
             secure_share_remove "$action" "$request" && secure_publish
             exit $? ;;
+        --share-renew)
+            # The archive is permanent. Keep short-lived encoded copies on each target
+            # filesystem so rollback can use rename even if a later write fills the disk.
+            cp -p "$SECURE_BACKUP/shares.json" "$SECURE_STATE/operation.lock/ledger" || exit 1
+            renew_bundle=$(mktemp "$FILE_PATH/.salksd-data/.renew.XXXXXX") || exit 1
+            cp -p "$FILE_PATH/.salksd-data/bundle.json" "$renew_bundle" || exit 1
+            for temp in "$CONFIG_FILE" "$UNBOUND_EXEC" "$WORKDIR/cert.pem" "$WORKDIR/private.key"; do
+                [[ -e "$temp" || -L "$temp" ]] || renew_temporaries+=("$temp")
+            done
+            secure_share_edit "$action" "$request" || exit 1
+            renew_phase=ledger ;;
         --share-create|--share-revoke) secure_share_edit "$action" "$request" || exit 1 ;;
         --restart|--change-ports|--sync-shares) ;;
         *) exit 1 ;;
@@ -774,6 +801,7 @@ secure_operation() (
     secure_store "$CONFIG_FILE" "$SECURE_BACKUP/recovered-server.json" || exit 1
     cp "$SECURE_STATE/cert.pem" "$SECURE_BACKUP/recovered-cert.pem" || exit 1
     cp "$SECURE_STATE/private.key" "$SECURE_BACKUP/recovered-private.key" || exit 1
+    if [[ "$action" == --share-renew ]]; then renew_phase=core; fi
     secure_stop_managed || exit 1
     if [[ "$action" == --change-ports ]] && ! secure_replace_ports "$protocol"; then
         if secure_recover_operation "$action"; then
@@ -784,6 +812,7 @@ secure_operation() (
         exit 1
     fi
     if ! secure_start_core; then
+        [[ "$action" != --share-renew ]] || exit 1
         if secure_recover_operation "$action"; then
             echo '新配置启动失败，已恢复原配置和服务。' >&2
         else
@@ -792,12 +821,17 @@ secure_operation() (
         exit 1
     fi
     if ! secure_capture_config "$CONFIG_FILE" || ! secure_write_keepalive || ! secure_publish || ! secure_refresh_legacy; then
+        [[ "$action" != --share-renew ]] || exit 1
         if secure_recover_operation "$action"; then
             echo '订阅发布失败，已恢复原配置、端口和服务。' >&2
         else
             echo '订阅发布失败且恢复未完成，请使用已保存的备份恢复。' >&2
         fi
         exit 1
+    fi
+    if [[ "$action" == --share-renew ]]; then
+        # A short grant may have elapsed while the core or subscription was being prepared.
+        secure_renewal_published "$request" || exit 1
     fi
     secure_cleanup_runtime
     secure_start_worker || { echo '核心已启动，但保活未能启动。' >&2; exit 1; }

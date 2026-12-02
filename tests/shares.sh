@@ -70,6 +70,13 @@ print('PASS: two independent share accounts; owner credentials never appear in s
 PY
 cp "$SECURE_STATE/server.json" "$SECURE_STATE/share-active-server.json"
 cp "$FILE_PATH/.salksd-data/bundle.json" "$SECURE_STATE/share-active-bundle.json"
+# An active renewal adds time exactly once and changes only the intended expiry.
+renew="$SECURE_STATE/renew-request.json"
+secure_jq '.[0] | {share_id:.id,previous_expiry:.expires_at,duration:600}' "$SECURE_STATE/shares.json" > "$renew"
+cp "$SECURE_STATE/shares.json" "$SECURE_STATE/before-renewal.json"
+secure_share_edit --share-renew "$renew"
+secure_jq -e --slurpfile previous "$SECURE_STATE/before-renewal.json" '. == ($previous[0] | .[0].expires_at+=600)' "$SECURE_STATE/shares.json" >/dev/null
+if secure_share_edit --share-renew "$renew" 2>/dev/null; then exit 1; fi
 secure_jq '.[0].expires_at=1' "$SECURE_STATE/shares.json" > "$SECURE_STATE/expired.json"
 mv "$SECURE_STATE/expired.json" "$SECURE_STATE/shares.json"
 secure_jq -n '{share_id:"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}' > "$SECURE_STATE/request-test.json"
@@ -83,6 +90,25 @@ secure_publish
 secure_jq -e '.shares|length==0' "$FILE_PATH/.salksd-data/bundle.json" >/dev/null
 cmp <(secure_jq -S '[.inbounds[].users[0]]' "$SECURE_STATE/owner-before.json") <(secure_jq -S '[.inbounds[].users[0]]' "$SECURE_STATE/server.json")
 echo 'PASS: expiry and revocation remove all three protocol accounts; owner retained'
+# A naturally expired record can be renewed, a revoked or retired one cannot.
+secure_jq '.[1] | {share_id:.id,previous_expiry:.expires_at,duration:600}' "$SECURE_STATE/shares.json" > "$renew"
+if secure_share_edit --share-renew "$renew" 2>/dev/null; then exit 1; fi
+secure_jq '.[0] | {share_id:.id,previous_expiry:.expires_at,duration:600}' "$SECURE_STATE/shares.json" > "$renew"
+cp "$SECURE_STATE/shares.json" "$SECURE_STATE/before-reactivation.json"
+started=$(date +%s)
+secure_share_edit --share-renew "$renew"
+secure_jq -e --argjson lo "$started" --argjson hi "$(date +%s)" --slurpfile before "$SECURE_STATE/before-reactivation.json" '
+  .[0].expires_at>=($lo+600) and .[0].expires_at<=($hi+600) and (del(.[0].expires_at)==($before[0]|del(.[0].expires_at)))' "$SECURE_STATE/shares.json" >/dev/null
+secure_shares_apply "$SECURE_STATE/server.json"
+cp "$SECURE_STATE/server.json" "$SECURE_STATE/share-renewed-server.json"
+secure_publish
+secure_jq -e --slurpfile before "$SECURE_STATE/share-active-bundle.json" --slurpfile ledger "$SECURE_STATE/shares.json" '
+  (.shares|keys) as [$key] | (.shares|length)==1 and .shares[$key].content==$before[0].shares[$key].content and
+  .shares[$key].expires_at==$ledger[0][0].expires_at and .share_index[0].expires_at==.shares[$key].expires_at' "$FILE_PATH/.salksd-data/bundle.json" >/dev/null
+# Resume the expiry/deletion scenarios with the same credentials and an elapsed deadline.
+cp "$SECURE_STATE/before-reactivation.json" "$SECURE_STATE/shares.json"
+secure_shares_apply "$SECURE_STATE/server.json"
+echo 'PASS: active renewal preserves remaining time, expired renewal restores identical nodes and URL, revoked and stale requests rejected'
 # Deletion keeps an independent active share and never restarts/modifies the core.
 retired_token=$(secure_jq -r '.[0].token' "$SECURE_STATE/shares.json")
 secure_jq -n '{id:"cccccccccccccccccccccccccccccccc",duration:3600,label:"still active"}' > "$SECURE_STATE/request-test.json"
@@ -98,6 +124,7 @@ cmp <(secure_read "$SECURE_STATE/active-share.json") <(secure_read "$SECURE_STAT
 cmp "$SECURE_STATE/before-removal.json" "$SECURE_STATE/server.json"
 [[ $(secure_jq length "$SECURE_STATE/share-retired.json") -eq 2 ]]
 if secure_share_token_available "$retired_token"; then exit 1; fi
+if secure_share_edit --share-renew "$renew" 2>/dev/null; then exit 1; fi
 secure_publish
 secure_jq -e '.share_index|length==1' "$FILE_PATH/.salksd-data/bundle.json" >/dev/null
 echo 'PASS: individual/repeated/bulk deletion preserves active accounts and reserves old URLs'
@@ -152,3 +179,4 @@ before=$(wc -l < "$SECURE_STATE/signals")
 secure_share_watch bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 [[ $(wc -l < "$SECURE_STATE/signals") -eq $before ]]
 echo 'PASS: deadline stops its own core; obsolete lease cannot signal replacement'
+bash "$ROOT/tests/renewal-transaction.sh" "$SALKSD_TEST_ROOT"

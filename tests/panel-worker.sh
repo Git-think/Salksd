@@ -14,7 +14,7 @@ data="$FILE_PATH/.salksd-data"
 load_config() { :; }
 secure_operation() {
     [[ "$SALKSD_PANEL_IN_WORKER" == 1 ]]
-    case "$1" in --change-ports|--share-create|--share-revoke|--share-delete|--share-prune|--backup-refresh|--backup-prune|--rules-save) ;; *) return 1 ;; esac
+    case "$1" in --change-ports|--share-create|--share-renew|--share-revoke|--share-delete|--share-prune|--backup-refresh|--backup-prune|--rules-save) ;; *) return 1 ;; esac
     printf '%s\n' "${2:-all}" >> "$TEST_ROOT/operations"
     [[ "${FAIL_OPERATION:-0}" == 0 ]]
 }
@@ -50,6 +50,15 @@ secure_jq -e '.status=="failed"' "$data/result.json" >/dev/null
 [[ ! -f "$data/running.json" ]]
 echo 'PASS: queue claim, one execution, expiry, fixed action allowlist and error result'
 FAIL_OPERATION=0
+renew_task='{action:"share-renew",id:("a"*32),created_at:$now,duration:60,previous_expiry:1,share_id:("b"*32)}'
+secure_jq -n --argjson now "$(date +%s)" "$renew_task" > "$data/request.json"
+secure_seal "$data/request.json"
+secure_panel_poll
+secure_jq -e '.status=="success" and .action=="share-renew"' "$data/result.json" >/dev/null
+for bad in '.duration=61' '.duration=31622460' 'del(.previous_expiry)' '.override=true'; do
+    secure_jq -n --argjson now "$(date +%s)" "$renew_task | $bad" > "$data/request.json"
+    if secure_panel_poll; then echo 'ERROR: accepted malformed renewal'; exit 1; fi
+done
 for action in share-delete share-prune; do
     secure_jq -n --arg action "$action" --argjson now "$(date +%s)" \
       '{action:$action,id:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",created_at:$now} +

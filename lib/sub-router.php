@@ -223,7 +223,7 @@ if ($method === 'POST') {
             $_SESSION['auth_until'] = time() + 1800;
             redirect_panel($panelPath, $mode === 'set' ? '管理密码已设置，其他登录已失效。' : '已取消额外密码；请保管好私密管理链接。');
         }
-        if (!in_array($action, ['change-ports','share-create','share-revoke','share-delete','share-prune','backup-refresh','backup-prune','rules-save'], true)) { stop_request(400); }
+        if (!in_array($action, ['change-ports','share-create','share-renew','share-revoke','share-delete','share-prune','backup-refresh','backup-prune','rules-save'], true)) { stop_request(400); }
         $task = ['id'=>bin2hex(random_bytes(16)), 'action'=>$action, 'created_at'=>time()];
         if ($action === 'rules-save') {
             $mode=field($_POST,'rules-mode');
@@ -238,15 +238,30 @@ if ($method === 'POST') {
             $protocol = field($_POST, 'protocol');
             if (!in_array($protocol, ['all', 'vless', 'tuic', 'hysteria2'], true)) { stop_request(400); }
             $task['protocol'] = $protocol;
-        } elseif ($action === 'share-create') {
+        } elseif ($action === 'share-create' || $action === 'share-renew') {
             $minutes = field($_POST, 'minutes');
-            $label = trim(field($_POST, 'label'));
+            $creating = $action === 'share-create';
+            $label = $creating ? trim(field($_POST, 'label')) : '';
             if (!preg_match('/^[0-9]+$/D', $minutes) || (int)$minutes < 1 || (int)$minutes > 527040 ||
-                !preg_match('/^.{0,80}$/usD', $label)) {
-                stop_request(400, '有效期须为 1–527040 分钟，名称不超过 80 个汉字。');
+                ($creating && !preg_match('/^.{0,80}$/usD', $label))) {
+                stop_request(400, $creating ? '有效期须为 1–527040 分钟，名称不超过 80 个汉字。' : '续期时长须为 1–527040 个整分钟。');
             }
             $task['duration'] = (int)$minutes * 60;
-            $task['label'] = $label;
+            if ($creating) {
+                $task['label'] = $label;
+            } else {
+                $id = field($_POST, 'share_id');
+                if (!preg_match('/^[0-9a-f]{32}$/D', $id)) { stop_request(400); }
+                foreach ($bundle['share_index'] ?? [] as $entry) {
+                    if ($entry['id'] !== $id) { continue; }
+                    if ($entry['revoked_at'] === 0 && (string)$entry['expires_at'] === field($_POST, 'previous_expiry')) {
+                        $task['share_id'] = $id;
+                        $task['previous_expiry'] = $entry['expires_at'];
+                    }
+                    break;
+                }
+                if (!isset($task['share_id'])) { stop_request(409, '分享记录已变化，请刷新面板后重新选择可续期的分享。'); }
+            }
         } elseif ($action === 'backup-prune') {
             $keep = field($_POST, 'keep');
             $revision = field($_POST, 'revision');
@@ -307,6 +322,7 @@ if ($state === 'success' && in_array($result['action'] ?? '', ['share-delete','s
 }
 if ($state === 'success' && ($result['action'] ?? '') === 'backup-prune') { $message = '旧备份清理完成。'; }
 if ($state === 'success' && ($result['action'] ?? '') === 'backup-refresh') { $message = '备份清单已更新。'; }
+if ($state === 'success' && ($result['action'] ?? '') === 'share-renew') { $message = '分享已续期，原订阅地址和已导入节点可继续使用。'; }
 if ($state === 'success' && ($result['action'] ?? '') === 'rules-save') { $message = '规则模板已保存，请更新 c 格式订阅。'; }
 if (in_array($state, ['queued', 'running'], true) && time() - (int)($result['updated_at'] ?? 0) > 600) {
     $message = '等待超时，无法确认操作结果。请检查保活状态；系统不会自动重复执行。';
@@ -375,7 +391,7 @@ table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:9px;bord
 <label for="confirm_password">再次输入新密码</label><input id="confirm_password" name="confirm_password" type="password" autocomplete="new-password" maxlength="72"><button>保存密码设置</button></form>
 <?php if ($config['password_hash'] !== '' || !$strong): ?><form method="post"><input type="hidden" name="csrf" value="<?= h($csrf) ?>"><input type="hidden" name="action" value="logout"><button>退出登录</button></form><?php endif ?>
 </section>
-<section><h2>限时分享</h2><p>分享使用独立账号。到期或撤销后，已导入的分享节点也会失效。创建和撤销会重启核心，现有连接短暂中断；删除失效记录仅清理历史记录。</p>
+<section><h2>限时分享</h2><p>分享使用独立账号。到期或撤销后，已导入的分享节点也会失效。创建、续期和撤销会重启核心，现有连接短暂中断；删除失效记录仅清理历史记录。</p>
 <form method="post"><input type="hidden" name="csrf" value="<?= h($csrf) ?>"><input type="hidden" name="action" value="share-create">
 <label for="share-label">分享名称</label><input id="share-label" name="label" maxlength="80" placeholder="例如：朋友的手机">
 <label for="share-minutes">有效期（分钟）</label><input id="share-minutes" name="minutes" type="number" min="1" max="527040" value="1440" required>
@@ -384,7 +400,13 @@ table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:9px;bord
 <form method="post"><input type="hidden" name="csrf" value="<?= h($csrf) ?>"><input type="hidden" name="action" value="share-prune">
 <button id="prune-shares">清理全部已失效记录</button></form>
 <small>最多保留 128 条记录，删除已过期或已撤销记录可释放名额；旧分享地址保持失效。</small>
-<div id="shares"></div><small>分享地址只响应支持的代理客户端；其他访问和过期地址显示公开宣传页。已分享过的自用账号不会因此撤销。</small></section>
+<div id="shares"></div>
+<form id="share-renew-form" method="post" hidden>
+<input type="hidden" name="csrf" value="<?= h($csrf) ?>"><input type="hidden" name="action" value="share-renew"><input type="hidden" name="share_id"><input type="hidden" name="previous_expiry">
+<p id="renew-target"></p><label for="renew-minutes">延长时间（分钟）</label><input id="renew-minutes" type="number" name="minutes" min="1" max="527040" value="1440" required>
+<small>有效分享从原到期时间延长，已到期分享从办理时起算。续期会短暂重启核心。</small>
+<button class="share-action" type="submit">确认续期</button> <button type="button" id="renew-cancel">取消</button></form>
+<small>分享地址只响应支持的代理客户端；其他访问和过期地址显示公开宣传页。已分享过的自用账号不会因此撤销。</small></section>
 <section><h2>订阅格式与分流</h2>
 <p>直接复制完整地址到客户端。自动识别地址按客户端选择格式，其余地址固定格式。以下均为自用订阅。</p>
 <?php foreach ([''=>'自动识别客户端','c'=>'Clash / Mihomo','b'=>'Base64 / v2rayN','s'=>'sing-box JSON','n'=>'NekoBox JSON'] as $letter=>$label): $linkId='subscription-'.($letter ?: 'auto'); ?>
@@ -485,11 +507,26 @@ function renderBackups(catalog, busy) {
   button.textContent='确认清理 '+count+' 份旧备份';button.disabled=busy || !valid || !catalog.can_prune || count===0;
 }
 document.getElementById('backup-keep').addEventListener('input',()=>renderBackups(backupCatalog,backupBusy));
+// Keep the open editor outside the list that status polling rebuilds every three seconds.
+const renewalForm = document.getElementById('share-renew-form');
+document.getElementById('renew-cancel').addEventListener('click',()=>{ renewalForm.hidden=true; });
+function openRenewal(share) {
+  renewalForm.reset();
+  renewalForm.elements.share_id.value=share.id;
+  renewalForm.elements.previous_expiry.value=share.expires_at;
+  document.getElementById('renew-target').textContent='续期分享 · '+(share.label || '未命名分享');
+  renewalForm.hidden=false;
+  document.getElementById('renew-minutes').focus();
+}
 function renderShares(shares, busy) {
   const box = document.getElementById('shares'); box.replaceChildren();
   const inactive=shares.filter(s=>s.revoked_at || s.expires_at*1000<=Date.now()).length;
   document.getElementById('share-count').textContent='已保留 '+shares.length+' / 128 条记录，其中 '+inactive+' 条已失效。';
   document.getElementById('prune-shares').disabled=busy || inactive===0;
+  if (!renewalForm.hidden && !shares.some(share => share.id===renewalForm.elements.share_id.value &&
+      !share.revoked_at && String(share.expires_at)===renewalForm.elements.previous_expiry.value)) {
+    renewalForm.hidden=true;
+  }
   for (const share of shares) {
     const item=document.createElement('div'); item.className='notice';
     const expired=share.expires_at * 1000 <= Date.now();
@@ -503,6 +540,10 @@ function renderShares(shares, busy) {
     const action=share.revoked_at || expired ? 'share-delete' : 'share-revoke';
     for (const [name,value] of Object.entries({csrf,action,share_id:share.id})) {const field=document.createElement('input');field.type='hidden';field.name=name;field.value=value;form.append(field);}
     const button=document.createElement('button');button.className='share-action';button.disabled=busy;
+    if (!share.revoked_at) {
+      const renew=document.createElement('button');renew.type='button';renew.className='share-action';renew.disabled=busy;
+      renew.textContent='续期';renew.addEventListener('click',()=>openRenewal(share));form.append(renew,' ');
+    }
     button.textContent=action==='share-delete' ? '删除记录' : '撤销分享';form.append(button);item.append(form);
     box.append(item);
   }

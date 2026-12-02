@@ -133,6 +133,7 @@ require __DIR__ . '/secure-sub.php';
             assert request(share,{'action':'share-create'},browser=False)[:2] == (200, cover)
             assert request(share,{'action':'share-delete','share_id':share_id},browser=False)[:2] == (200, cover)
             assert request(share,{'action':'share-prune'},browser=False)[:2] == (200, cover)
+            assert request(share,{'action':'share-renew','share_id':share_id,'minutes':'60'},browser=False)[:2] == (200, cover)
             assert request(share,{'action':'backup-prune','keep':'1'},browser=False)[:2] == (200, cover)
             status, text, _ = request(feed, browser=False)
             assert status == 200 and json.loads(text) == payload
@@ -196,6 +197,8 @@ require __DIR__ . '/secure-sub.php';
             assert settings['password_hash'].startswith('$') and password not in (data / 'panel.json').read_text()
             assert list((data / 'panel-backups').glob('*.json'))
             assert '登录管理面板' in page(main, client='two')[1]
+            locked_csrf,_,_=page(main,client='two')
+            assert request(main,{'action':'share-renew','csrf':locked_csrf},client='two')[0]==401
             assert request(share)[:2] == (200, cover)
             assert json.loads(request(feed, browser=False, client='two')[1]) == payload
             two_csrf, _, _ = page(main, client='two')
@@ -238,12 +241,28 @@ require __DIR__ . '/secure-sub.php';
             assert json.loads(stored_read((data/'request.json')))['share_id']==share_id
             (data/'request.json').unlink()
             csrf, _, _ = page(main,client='new')
+            row=bundle['share_index'][0]
+            renewal={'action':'share-renew','share_id':share_id,'previous_expiry':str(row['expires_at']),'minutes':'90','csrf':csrf}
+            for form,status in [(dict(renewal,minutes='0'),400),(dict(renewal,minutes='1.5'),400),
+                                (dict(renewal,minutes='527041'),400),(dict(renewal,previous_expiry='1'),409),
+                                (dict(renewal,share_id='f'*32),409),(dict(renewal,csrf='expired'),403)]:
+                assert request(main,form,client='new')[0]==status and not (data/'request.json').exists()
+            row['revoked_at']=int(time.time());stored_write(data/'bundle.json',json.dumps(bundle))
+            assert request(main,renewal,client='new')[0]==409 and not (data/'request.json').exists()
+            row['revoked_at']=0;stored_write(data/'bundle.json',json.dumps(bundle))
+            assert request(main,renewal,client='new')[0]==303
+            queued=json.loads(stored_read(data/'request.json'))
+            assert queued['action']=='share-renew' and queued['previous_expiry']==row['expires_at'] and queued['duration']==5400
+            assert queued['share_id']==share_id and set(queued)=={'action','created_at','duration','id','previous_expiry','share_id'}
+            (data/'request.json').unlink();csrf,_,_=page(main,client='new')
             assert request(main,{'action':'share-delete','csrf':csrf,'share_id':share_id},client='new')[0]==409
             assert not (data/'request.json').exists()
             bundle['share_index'][0]['expires_at']=1
             bundle['shares'][hashlib.sha256(share_token.encode()).hexdigest()]['expires_at']=1
             (data/'bundle.json').write_text(json.dumps(bundle))
             assert request(share,browser=False)[:2]==(200,cover)
+            assert request(main,dict(renewal,previous_expiry='1',csrf=csrf),client='new')[0]==303
+            (data/'request.json').unlink();csrf,_,_=page(main,client='new')
             assert request(main,{'action':'share-delete','csrf':csrf,'share_id':share_id},client='new')[0]==303
             queued=json.loads(stored_read((data/'request.json')))
             assert queued['action']=='share-delete' and queued['share_id']==share_id

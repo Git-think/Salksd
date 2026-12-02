@@ -1,5 +1,7 @@
 # 本轮追加授权说明
 
+2026-12-02 新增分享续期。`lib/sub-router.php` 在每条有效或自然到期的分享旁增加续期按钮，管理面板以原到期时间提交请求。`lib/unbound-shares.sh` 的 `secure_share_edit()` 在操作锁内比较旧期限，检查撤销及删除记录，再仅更新对应的 `expires_at`。`lib/unbound-secure.sh` 的 `secure_panel_poll()` 和 `secure_operation()` 校验续期请求，备份后同步账号、到期守护及订阅。`secure_renewal_published()` 同时核对分享地址对应的发布内容与面板期限，预检或发布失败由 `secure_rollback_renewal()` 恢复操作前的期限。使用和撤销规则见 TUIC-UPGRADE.md。
+
 2026-11-28 默认模板与完整链接追加：原 URL 导入丢弃来源地址，页面也不回显设置，导致默认模板操作不清楚。本轮在 `lib/sub-router.php` 保存/回显 URL 模式，默认和临时输入分开，五条订阅显示完整 HTTPS 地址并可复制；`lib/php-runtime.php` 复用受限下载及编码缓存，让默认链接过期后随请求刷新，最后有效版本持久保留，失败退回缓存并限频重试；追加面板告警及中英文两个信息节点；`lib/unbound-rules.sh` 保存来源、快照和保存时间，保活仅使用快照；`lib/unbound-secure.sh` 将设置加入受保护发布副本并扩展固定任务校验。动态配置输出禁止 JSON 斜线转义，修复实际 Mihomo YAML 解析器拒绝 `https:\/\/` 的兼容问题。修改不涉及核心、端口、证书、账号、HTTPS 签发或原清理模式。
 
 2026-11-28 节点名称追加：按用户要求去掉安全节点的 `[Verify]`，兼容节点继续使用 `[SkipVerify]`。运行代码仅修改 `secure_render_payload()` 中三处名称表达式；PEM、完整证书指纹、SNI、证书验证、0-RTT 和账号配置均未修改。同步更新五节点名称断言、ACL4SSR 分组测试和名称说明。
