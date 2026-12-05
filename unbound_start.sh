@@ -306,6 +306,7 @@ fi
 case "${1:-}" in
     --decode-file) [[ -n "${2:-}" ]] && secure_read "$2"; exit $? ;;
     --share-watch) secure_init && secure_share_watch "${2:-}"; exit $? ;;
+    --ensure-running) secure_subscription_wake; exit $? ;;
     --restart|--change-ports) secure_operation "$1" "${2:-all}"; exit $? ;;
 esac
 log_message "Keep-alive service started."
@@ -332,17 +333,7 @@ while true; do
   fi
   secure_shares_poll || :
   if [[ -z "$(secure_core_pids)" ]]; then
-    secure_backup && secure_restore_identity && secure_prepare_certificate || { sleep 20; continue; }
-    [[ -f "$UNBOUND_EXEC" ]] || download_unbound_binary || { sleep 20; continue; }
-    if [[ -f "$SECURE_STATE/server.json" ]]; then
-        secure_read "$SECURE_STATE/server.json" > "$CONFIG_FILE"
-    else
-        generate_config_file || { sleep 20; continue; }
-    fi
-    ensure_required_ports
-    if secure_start_core; then
-        secure_capture_config "$CONFIG_FILE" && secure_publish && secure_refresh_legacy || log_message "Subscription update failed."
-        secure_cleanup_runtime
+    if SALKSD_PANEL_IN_WORKER=1 secure_subscription_wake; then
         log_message "unbound process is running."
     else
         log_message "Error: unbound process failed to start after attempt."

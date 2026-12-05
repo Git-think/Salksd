@@ -143,7 +143,9 @@ if (!$panel) {
         header('X-Subscription-Rules-Status: '.($rulesStatus['status']==='stale'?'cached-fallback':'ok'));
         header('X-Subscription-Rules-Updated: '.(int)$rulesStatus['updated_at']);
     }
-    $response=subscription_notice($response,$name,subscription_notices($rulesStatus));
+    $wakeStatus=$method==='GET' ? subscription_wake($bundle,$directory) : subscription_wake_status($directory);
+    if ($wakeStatus!==null) { header('X-Subscription-Core-Status: '.$wakeStatus['status']); }
+    $response=subscription_notice($response,$name,subscription_notices($rulesStatus,$wakeStatus));
     header('Content-Type: ' . ($name === 'p08' ? 'application/json' : 'text/plain') . '; charset=utf-8');
     if ($method !== 'HEAD') { echo $response; }
     exit;
@@ -223,7 +225,7 @@ if ($method === 'POST') {
             $_SESSION['auth_until'] = time() + 1800;
             redirect_panel($panelPath, $mode === 'set' ? '管理密码已设置，其他登录已失效。' : '已取消额外密码；请保管好私密管理链接。');
         }
-        if (!in_array($action, ['change-ports','share-create','share-renew','share-revoke','share-delete','share-prune','backup-refresh','backup-prune','rules-save'], true)) { stop_request(400); }
+        if (!in_array($action, ['change-ports','share-create','share-renew','share-revoke','share-delete','share-prune','backup-refresh','backup-prune','backup-delete','backup-pin','rules-save'], true)) { stop_request(400); }
         $task = ['id'=>bin2hex(random_bytes(16)), 'action'=>$action, 'created_at'=>time()];
         if ($action === 'rules-save') {
             $mode=field($_POST,'rules-mode');
@@ -262,6 +264,27 @@ if ($method === 'POST') {
                 }
                 if (!isset($task['share_id'])) { stop_request(409, '分享记录已变化，请刷新面板后重新选择可续期的分享。'); }
             }
+        } elseif ($action === 'backup-delete' || $action === 'backup-pin') {
+            $revision=field($_POST,'revision');
+            $ids=$action==='backup-pin' ? [field($_POST,'backup_id')] : ($_POST['backup_ids'] ?? null);
+            if (!preg_match('/^[0-9a-f]{64}$/D',$revision) || !is_array($ids) ||
+                count($ids)<1 || count($ids)>1000 || array_keys($ids)!==range(0,count($ids)-1)) { stop_request(400); }
+            foreach ($ids as $id) {
+                if (!is_string($id) || !preg_match('/^[0-9]{8}-[0-9]{6}-[0-9]+-[0-9a-f]{6}$/D',$id)) { stop_request(400); }
+            }
+            if (count(array_unique($ids))!==count($ids)) { stop_request(400); }
+            $catalog=read_json($directory.'/backups.json');
+            if (($catalog['revision'] ?? '')!==$revision) { stop_request(409,'备份清单已变化，请刷新后重试。'); }
+            $entries=array_column($catalog['items'] ?? [],null,'id');
+            foreach ($ids as $id) {
+                if (!isset($entries[$id]) || ($action==='backup-delete' &&
+                    (!($catalog['can_prune'] ?? false) || ($entries[$id]['protected'] ?? true)))) { stop_request(409,'所选备份不存在或受保护。'); }
+            }
+            $task['revision']=$revision;
+            if ($action==='backup-pin') {
+                if (!in_array(field($_POST,'pinned'),['0','1'],true)) { stop_request(400); }
+                $task['backup_id']=$ids[0];$task['pinned']=field($_POST,'pinned')==='1';
+            } else { $task['backup_ids']=$ids; }
         } elseif ($action === 'backup-prune') {
             $keep = field($_POST, 'keep');
             $revision = field($_POST, 'revision');
@@ -321,6 +344,8 @@ if ($state === 'success' && in_array($result['action'] ?? '', ['share-delete','s
     $message = '已清理失效分享记录。';
 }
 if ($state === 'success' && ($result['action'] ?? '') === 'backup-prune') { $message = '旧备份清理完成。'; }
+if ($state === 'success' && ($result['action'] ?? '') === 'backup-delete') { $message = '所选备份已删除。'; }
+if ($state === 'success' && ($result['action'] ?? '') === 'backup-pin') { $message = '备份钉住状态已保存。'; }
 if ($state === 'success' && ($result['action'] ?? '') === 'backup-refresh') { $message = '备份清单已更新。'; }
 if ($state === 'success' && ($result['action'] ?? '') === 'share-renew') { $message = '分享已续期，原订阅地址和已导入节点可继续使用。'; }
 if ($state === 'success' && ($result['action'] ?? '') === 'rules-save') { $message = '规则模板已保存，请更新 c 格式订阅。'; }
@@ -331,12 +356,13 @@ $ports = array_intersect_key($bundle['ports'] ?? [], array_flip(['vless', 'tuic'
 $rules = $bundle['rules'] ?? ['mode'=>'default'];
 $rulesRevision = hash('sha256',json_encode($rules));
 $rulesStatus = acl_status($rules,$directory.'/rules-state.json');
+$wakeStatus = subscription_wake_status($directory);
 if (field($_GET, 'view') === 'status') {
     if (!$access) { stop_request(401); }
     header('Content-Type: application/json; charset=utf-8');
     echo json_encode(['status'=>$state, 'message'=>$message, 'ports'=>$ports,'shares'=>$bundle['share_index'] ?? [],
         'backups'=>read_json($directory . '/backups.json'),'rules_revision'=>$rulesRevision,'rules_status'=>$rulesStatus,
-        'notices'=>subscription_notices($rulesStatus)], JSON_UNESCAPED_UNICODE);
+        'notices'=>subscription_notices($rulesStatus,$wakeStatus),'core_status'=>$wakeStatus], JSON_UNESCAPED_UNICODE);
     exit;
 }
 $notice = (string)($_SESSION['notice'] ?? '');
@@ -366,6 +392,7 @@ table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:9px;bord
 </style>
 </head>
 <body><main><h1>节点管理</h1><p class="muted">更换端口后，订阅地址保持不变。</p>
+<p id="core-status" class="notice warning" role="status" hidden></p>
 <?php if ($notice !== ''): ?><p class="notice"><?= h($notice) ?></p><?php endif ?>
 <?php if (!$access): ?>
 <section><h2>登录管理面板</h2>
@@ -428,7 +455,7 @@ table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:9px;bord
 <label for="rules-link">使用临时模板的完整订阅地址</label><input id="rules-link" readonly placeholder="填写上方临时模板链接后自动生成"><button type="button" data-copy="rules-link">复制链接</button>
 <small>也可在订阅 URL 添加 ?f=c&amp;a=模板 HTTPS 地址的 Base64URL 编码，仅替换本次响应的模板，不改变以上默认设置。临时模板下载失败会报错。支持 ruleset、custom_proxy_group 及基本生成开关；不执行脚本或导入任意文件。</small>
 </section>
-<section><h2>备份清理</h2><p>仅管理本服务的自动操作备份。默认保留全部历史，清理后删除的备份无法恢复。</p>
+<section><h2>备份清理</h2><p>仅管理本服务的自动操作备份。默认保留全部历史，清理后删除的备份无法恢复。钉住的备份会一直保留，取消钉住后才可清理。</p>
 <form method="post"><input type="hidden" name="csrf" value="<?= h($csrf) ?>"><input type="hidden" name="action" value="backup-refresh">
 <button class="backup-action" <?= in_array($state, ['queued','running'], true) ? 'disabled' : '' ?>>刷新备份清单</button></form>
 <p id="backup-summary" class="muted"></p>
@@ -436,9 +463,13 @@ table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:9px;bord
 <input type="hidden" id="backup-revision" name="revision">
 <label for="backup-keep">保留最近几份自动备份</label><input id="backup-keep" name="keep" type="number" min="1" max="1000" value="3" required>
 <small>至少保留一份；最近完整恢复点和当前恢复指针额外保护。手动迁移备份、首页备份及密码设置备份由你另行管理。</small>
-<div class="backup-list"><table><thead><tr><th>时间（服务器）</th><th>占用</th><th>处理</th></tr></thead><tbody id="backup-rows"></tbody></table></div>
 <p id="backup-plan" role="status"></p><button id="backup-prune" disabled>确认清理旧备份</button></form>
-<small>清理仅删除预览中列出的旧备份，不重启服务。备份清单变化时会拒绝操作，刷新后重新确认。</small></section>
+<form method="post" id="backup-delete-form"><input type="hidden" name="csrf" value="<?= h($csrf) ?>"><input type="hidden" name="action" value="backup-delete">
+<input type="hidden" id="backup-delete-revision" name="revision">
+<div class="backup-list"><table><thead><tr><th>选择</th><th>时间（服务器）</th><th>占用</th><th>处理</th><th>钉住</th></tr></thead><tbody id="backup-rows"></tbody></table></div>
+<p id="backup-selected-plan" role="status"></p><button id="backup-delete" disabled>删除选中的备份</button></form>
+<form method="post" id="backup-pin-form" hidden><input type="hidden" name="csrf" value="<?= h($csrf) ?>"><input type="hidden" name="action" value="backup-pin"><input type="hidden" name="revision"><input type="hidden" name="backup_id"><input type="hidden" name="pinned"></form>
+<small>勾选删除只删除选中的条目；按份数清理会跳过钉住的备份。两者都保护最近完整恢复点和当前恢复指针，不重启服务。清单变化时须重新确认。</small></section>
 <script nonce="<?= h($nonce) ?>">
 const statusURL = new URL(location.href); statusURL.searchParams.set('view', 'status');
 const csrf = <?= json_encode($csrf) ?>;
@@ -475,7 +506,7 @@ document.getElementById('rules-override-url').addEventListener('input', event =>
     output.value=location.origin+<?= json_encode('/'.$token.'/c?a=') ?>+encoded;
   } catch (_) {}
 });
-let backupCatalog=null, backupBusy=false;
+let backupCatalog=null, backupBusy=false, backupSelection=new Set();
 function renderRulesStatus(status) {
   const box=document.getElementById('rules-status');box.hidden=!status;
   if(!status) return;
@@ -484,14 +515,20 @@ function renderRulesStatus(status) {
   box.textContent=stale ? '默认模板更新失败，正在使用持久缓存。失败时间：'+date(status.failed_at)+'；有效模板时间：'+date(status.updated_at)+'。'+status.error :
     '默认模板链接正常。有效模板时间：'+date(status.updated_at)+'。仅在订阅请求时按需更新。';
 }
+function renderCoreStatus(status) {
+  const messages={failed:'核心恢复失败，请检查服务及私有恢复记录。',disabled:'订阅唤醒不可用，请检查网站 PHP 执行权限。',starting:'正在检查核心，停止时将自动恢复。',busy:'服务正在执行其他操作，稍后拉取订阅会再次检查。'};
+  const box=document.getElementById('core-status');box.hidden=!messages[status?.status];box.textContent=messages[status?.status] || '';
+}
 function sizeText(kib) { return kib<1024 ? kib+' KiB' : (kib/1024).toFixed(1)+' MiB'; }
 function renderBackups(catalog, busy) {
+  if(backupCatalog?.revision!==catalog?.revision) backupSelection.clear();
   backupCatalog=catalog;backupBusy=busy;
   const rows=document.getElementById('backup-rows');rows.replaceChildren();
   const summary=document.getElementById('backup-summary'), plan=document.getElementById('backup-plan'), button=document.getElementById('backup-prune');
   const keep=Number(document.getElementById('backup-keep').value);
   document.getElementById('backup-revision').value=catalog?.revision || '';
-  if (!catalog || !Array.isArray(catalog.items)) {summary.textContent='请先刷新备份清单。';plan.textContent='';button.disabled=true;return;}
+  document.getElementById('backup-delete-revision').value=catalog?.revision || '';
+  if (!catalog || !Array.isArray(catalog.items)) {summary.textContent='请先刷新备份清单。';plan.textContent='';button.disabled=true;renderBackupSelection();return;}
   const valid=Number.isInteger(keep) && keep>=1 && keep<=1000;
   let count=0,kib=0;
   summary.textContent=catalog.items.length+' 份自动备份，共占用 '+sizeText(catalog.total_kib)+ '。';
@@ -500,12 +537,34 @@ function renderBackups(catalog, busy) {
     if(remove){count++;kib+=item.kib;}
     const id=item.id, time=id.slice(0,4)+'-'+id.slice(4,6)+'-'+id.slice(6,8)+' '+id.slice(9,11)+':'+id.slice(11,13)+':'+id.slice(13,15);
     const row=document.createElement('tr');
+    const choice=document.createElement('td'), checkbox=document.createElement('input');
+    checkbox.type='checkbox';checkbox.name='backup_ids[]';checkbox.value=id;checkbox.style.width='auto';
+    checkbox.disabled=busy || !catalog.can_prune || item.protected;checkbox.checked=backupSelection.has(id) && !item.protected;
+    checkbox.setAttribute('aria-label','选择备份 '+time);
+    checkbox.addEventListener('change',()=>{if(checkbox.checked) backupSelection.add(id);else backupSelection.delete(id);renderBackupSelection();});
+    choice.append(checkbox);row.append(choice);
     for(const value of [time,sizeText(item.kib),remove?'将删除':item.reason || '保留']){const cell=document.createElement('td');cell.textContent=value;row.append(cell);}
+    const pinCell=document.createElement('td'), pin=document.createElement('button');pin.type='button';pin.disabled=busy;pin.className='backup-action';
+    pin.textContent=item.pinned?'取消钉住':'钉住';pin.setAttribute('aria-label',pin.textContent+' '+time);
+    pin.addEventListener('click',()=>{
+      const form=document.getElementById('backup-pin-form');form.elements.revision.value=catalog.revision;
+      form.elements.backup_id.value=id;form.elements.pinned.value=item.pinned?'0':'1';form.requestSubmit();
+    });pinCell.append(pin);row.append(pinCell);
     rows.append(row);
   });
   plan.textContent=!catalog.can_prune ? '未找到完整恢复点，暂不能清理。' : !valid ? '请输入 1–1000 的保留数量。' : '将删除 '+count+' 份旧备份，预计释放 '+sizeText(kib)+'。';
   button.textContent='确认清理 '+count+' 份旧备份';button.disabled=busy || !valid || !catalog.can_prune || count===0;
+  renderBackupSelection();
 }
+function renderBackupSelection() {
+  const chosen=(backupCatalog?.items || []).filter(item=>backupSelection.has(item.id) && !item.protected);
+  const kib=chosen.reduce((n,item)=>n+item.kib,0);
+  document.getElementById('backup-selected-plan').textContent='已选 '+chosen.length+' 份，预计释放 '+sizeText(kib)+'。';
+  document.getElementById('backup-delete').disabled=backupBusy || !backupCatalog?.can_prune || chosen.length===0;
+}
+document.getElementById('backup-delete-form').addEventListener('submit',event=>{
+  if(!confirm('删除选中的 '+backupSelection.size+' 份备份？此操作无法撤销。')) event.preventDefault();
+});
 document.getElementById('backup-keep').addEventListener('input',()=>renderBackups(backupCatalog,backupBusy));
 // Keep the open editor outside the list that status polling rebuilds every three seconds.
 const renewalForm = document.getElementById('share-renew-form');
@@ -554,6 +613,7 @@ async function refreshStatus() {
     if (response.status === 401) { location.reload(); return; }
     if (!response.ok) { throw new Error('status'); }
     const data = await response.json();
+    renderCoreStatus(data.core_status);
     if (!rulesDirty && data.rules_revision!==rulesRevision) { location.reload(); return; }
     document.getElementById('status').textContent = data.message;
     renderRulesStatus(data.rules_status);
@@ -569,6 +629,7 @@ async function refreshStatus() {
 }
 setInterval(refreshStatus, 3000);
 renderRulesStatus(<?= json_encode($rulesStatus,JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>);
+renderCoreStatus(<?= json_encode($wakeStatus,JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>);
 renderShares(<?= json_encode($bundle['share_index'] ?? [], JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>, <?= in_array($state, ['queued','running'], true) ? 'true' : 'false' ?>);
 renderBackups(<?= json_encode(read_json($directory . '/backups.json'), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>, <?= in_array($state, ['queued','running'], true) ? 'true' : 'false' ?>);
 </script>

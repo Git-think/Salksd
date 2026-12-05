@@ -32,7 +32,12 @@ def run(php):
         # Mock only the network body. The real URL validator, template compiler,
         # cache, router and persisted task handling remain under test.
         runtime=runtime.replace('function acl_fetch(string $url): string {','function acl_network_fetch(string $url): string {',1)
+        runtime=runtime.replace('function subscription_wake_launch(array $command): bool {','function fixture_actual_wake_launch(array $command): bool {',1)
         runtime += '''
+function subscription_wake_launch(array $command): bool {
+    file_put_contents(__DIR__.'/wake-launches',json_encode($command)."\\n",FILE_APPEND);
+    return !is_file(__DIR__.'/wake-disabled');
+}
 function acl_fetch(string $url): string {
     if ($url==='https://rules.fixture.test/default.ini') {
         file_put_contents(__DIR__.'/fetch-count','x',FILE_APPEND);
@@ -86,7 +91,7 @@ require __DIR__ . '/secure-sub.php';
             if post is not None:
                 if post.get('action') == 'change-ports':
                     post = dict({'protocol':'all'}, **post)
-                body = urllib.parse.urlencode(post)
+                body = urllib.parse.urlencode(post, doseq=True)
                 headers['Content-Type'] = 'application/x-www-form-urlencoded'
             connection = http.client.HTTPConnection('127.0.0.1', port, timeout=15)
             path = ('/manage/' if query.get('format')=='manage' else '/')+query.get('token','')
@@ -290,6 +295,27 @@ require __DIR__ . '/secure-sub.php';
             (data/'request.json').unlink()
             (data/'backups.json').write_text(json.dumps({'items':[],'revision':'d'*64,'can_prune':False,'total_kib':0}))
             assert json.loads(request(dict(main,view='status'),client='new')[1])['backups']['revision']=='d'*64
+            ids=['20260101-000000-123-abcdef','20260102-000000-123-abcdef']
+            catalog={'items':[{'id':ids[0],'protected':False,'pinned':False,'reason':'','kib':1},
+                              {'id':ids[1],'protected':True,'pinned':True,'reason':'已钉住','kib':2}],
+                     'revision':'e'*64,'can_prune':True,'total_kib':3}
+            (data/'backups.json').write_text(json.dumps(catalog))
+            csrf,text,_=page(main,client='new')
+            assert 'backup-delete-form' in text and 'backup-pin-form' in text
+            for values,expected in [([],400),(['../outside'],400),([ids[0],ids[0]],400),([ids[1]],409)]:
+                assert request(main,{'action':'backup-delete','csrf':csrf,'revision':'e'*64,'backup_ids[]':values},client='new')[0]==expected
+            assert request(main,{'action':'backup-delete','csrf':csrf,'revision':'d'*64,'backup_ids[]':[ids[0]]},client='new')[0]==409
+            assert request(main,{'action':'backup-delete','csrf':csrf,'revision':'e'*64,'backup_ids[]':[ids[0]]},client='new')[0]==303
+            queued=json.loads(stored_read(data/'request.json'))
+            assert queued['backup_ids']==[ids[0]] and set(queued)=={'id','action','created_at','revision','backup_ids'}
+            (data/'request.json').unlink()
+            for value in ('1','0'):
+                csrf,_,_=page(main,client='new')
+                assert request(main,{'action':'backup-pin','csrf':csrf,'revision':'e'*64,'backup_id':ids[0],'pinned':value},client='new')[0]==303
+                queued=json.loads(stored_read(data/'request.json'))
+                assert queued['pinned'] is (value=='1') and queued['backup_id']==ids[0]
+                (data/'request.json').unlink()
+            print('PASS: selected backup deletion and pin/unpin validate exact IDs, protection, revision and CSRF')
             csrf,_,_=page(main,client='new')
             assert request(main,{'action':'rules-save','csrf':csrf,'rules-mode':'paste','rules-ini':custom},client='new')[0]==303
             queued=json.loads(stored_read(data/'request.json'))
@@ -383,6 +409,37 @@ require __DIR__ . '/secure-sub.php';
             # The saved default stays separate from its refreshed persistent version.
             assert (data/'bundle.json').read_bytes()==unchanged
             print('PASS: full HTTPS links, default URL save/readback, request-only refresh, persistent fallback, bilingual notices, retry backoff, recovery and temporary override isolation')
+            # Real HTTP router and state handling; substitute only process launch.
+            bundle['wake']={'command':['/usr/local/bin/bash','/home/fixture/domains/site/logs/unbound_start.sh','--ensure-running']}
+            stored_write(data/'bundle.json',json.dumps(bundle))
+            launches=root/'wake-launches'
+            for query,kwargs in [(dict(feed,token='0'*64),{}),(dict(feed,plain='1'),{}),
+                                 (dict(feed,format='bad'),{}),(share,{}),(feed,{}),
+                                 (feed,{'browser':False,'method':'HEAD'})]:
+                request(query,**kwargs)
+            assert not launches.exists()
+            status,text,headers=request(feed,browser=False)
+            assert status==200 and json.loads(text)==payload and headers['X-Subscription-Core-Status']=='starting'
+            assert json.loads(launches.read_text())==bundle['wake']['command']
+            request(share,browser=False)
+            assert len(launches.read_text().splitlines())==1
+            (data/'wake.json').write_text(json.dumps({'status':'ok','checked_at':int(time.time())-6}))
+            request(feed,browser=False)
+            assert len(launches.read_text().splitlines())==2
+            bundle['shares'][hashlib.sha256(share_token.encode()).hexdigest()]['expires_at']=1
+            stored_write(data/'bundle.json',json.dumps(bundle));(data/'wake.json').unlink()
+            assert request(share,browser=False)[:2]==(200,cover) and len(launches.read_text().splitlines())==2
+            (root/'wake-disabled').touch()
+            failure=request(feed,browser=False)
+            assert failure[2]['X-Subscription-Core-Status']=='disabled'
+            assert len(json.loads(failure[1])['outbounds'])==3
+            request(feed,browser=False);assert len(launches.read_text().splitlines())==3
+            (root/'wake-disabled').unlink()
+            (data/'wake.json').write_text(json.dumps({'status':'disabled','checked_at':int(time.time())-31}))
+            request(feed,browser=False);assert len(launches.read_text().splitlines())==4
+            (data/'wake.json').write_text(json.dumps({'status':'ok','checked_at':int(time.time())}))
+            assert json.loads(request(feed,browser=False)[1])==payload
+            print('PASS: valid GET wakes; unauthorized/browser/HEAD/expired requests do not; duplicate suppression, retries and bilingual notices')
             assert all(b'SALKSD-STORE-1:' in p.read_bytes() for p in (data/'sessions').iterdir() if p.is_file())
             (data / 'panel.json').write_text('{broken')
             assert request(main)[0] == 503

@@ -29,7 +29,7 @@ secure_backup() {
     SECURE_BACKUP="$SECURE_STATE/backups/$(date +%Y%m%d-%H%M%S)-$$-$(openssl rand -hex 3)"
     (umask 077; mkdir "$SECURE_BACKUP") || return 1
     local item
-    for item in cert.pem private.key server.json identity.json token legacy-token shares.json share-retired.json rules-settings.json current published-fingerprint; do
+    for item in cert.pem private.key server.json identity.json token legacy-token shares.json share-retired.json rules-settings.json backup-pins.json current published-fingerprint; do
         [[ -f "$SECURE_STATE/$item" ]] || continue
         case "$item" in
             private.key|server.json|token|legacy-token|shares.json|rules-settings.json) secure_store "$SECURE_STATE/$item" "$SECURE_BACKUP/$item" || return 1 ;;
@@ -353,7 +353,8 @@ secure_install_http() {
     # requires a readable PHP entrypoint. Keep its code separate from client secrets.
     # The data directory is 700, its bundle is 600 and HTTP access is denied.
     secure_panel_init || return 1
-    local generation file bundle token_hash rules='{"mode":"default"}'
+    local generation file bundle token_hash rules='{"mode":"default"}' shell_path
+    shell_path=$(command -v bash) || return 1
     if [[ -f "$SECURE_STATE/rules-settings.json" ]]; then rules=$(secure_read "$SECURE_STATE/rules-settings.json") || return 1; fi
     generation=$(cat "$SECURE_STATE/current") || return 1
     [[ "$generation" =~ ^subscriptions-[0-9]+-[0-9]+-[0-9]+$ ]] || return 1
@@ -362,7 +363,8 @@ secure_install_http() {
     secure_jq -nc --rawfile b "$SECURE_STATE/$generation/p07" --rawfile s "$SECURE_STATE/$generation/p08" \
       --rawfile c "$SECURE_STATE/$generation/p09" --arg hash "$token_hash" --argjson rules "$rules" --slurpfile shares "$SECURE_STATE/$generation/shares.json" \
       --slurpfile index "$SECURE_STATE/$generation/share-index.json" --slurpfile server "$SECURE_STATE/server.json" \
-      '{token_hash:$hash,rules:$rules,shares:$shares[0],share_index:$index[0],ports:($server[0].inbounds|map({key:.type,value:.listen_port})|from_entries),content:{p07:$b,p08:$s,p09:$c}}' | secure_store_stream "$bundle" || return 1
+      --arg shell "$shell_path" --arg worker "$WORKDIR/unbound_start.sh" \
+      '{token_hash:$hash,rules:$rules,wake:{command:[$shell,$worker,"--ensure-running"]},shares:$shares[0],share_index:$index[0],ports:($server[0].inbounds|map({key:.type,value:.listen_port})|from_entries),content:{p07:$b,p08:$s,p09:$c}}' | secure_store_stream "$bundle" || return 1
     local handler="$SECURE_STATE/secure-sub.php.new" data_dir="$FILE_PATH/.salksd-data"
     {
       secure_php_runtime_source | sed '1d'
@@ -423,6 +425,11 @@ APACHE
     fi
     chmod 644 "$FILE_PATH/.htaccess.new"
     mv "$FILE_PATH/.htaccess.new" "$FILE_PATH/.htaccess" || return 1
+    # Platform-supported site option; retain the current open_basedir restrictions.
+    # If the host refuses execution, HTTP reports it instead of claiming recovery.
+    if ! devil www options "$cover_host" php_exec on >/dev/null 2>&1; then
+        echo '网站未能开启 PHP 外部程序执行；订阅唤醒将报告限制，保活继续工作。' >&2
+    fi
     # Summary failure must not stop a healthy proxy service; cleanup then stays unavailable.
     secure_backups_refresh || :
 }
@@ -505,6 +512,16 @@ secure_panel_poll() {
           keys==["action","created_at","id","keep","revision"] and
           (.keep|type)=="number" and .keep>=1 and .keep<=1000 and (.keep|floor)==.keep and
           (.revision|test("^[0-9a-f]{64}$"))
+        elif .action=="backup-delete" then
+          keys==["action","backup_ids","created_at","id","revision"] and
+          (.backup_ids|type)=="array" and (.backup_ids|length)>0 and (.backup_ids|length)<=1000 and
+          (.backup_ids|unique|length)==(.backup_ids|length) and
+          all(.backup_ids[]; type=="string" and test("^[0-9]{8}-[0-9]{6}-[0-9]+-[0-9a-f]{6}$")) and
+          (.revision|test("^[0-9a-f]{64}$"))
+        elif .action=="backup-pin" then
+          keys==["action","backup_id","created_at","id","pinned","revision"] and
+          (.backup_id|test("^[0-9]{8}-[0-9]{6}-[0-9]+-[0-9a-f]{6}$")) and
+          (.pinned|type)=="boolean" and (.revision|test("^[0-9a-f]{64}$"))
         elif .action=="rules-save" then
           keys==["action","created_at","id","rules"] and
           (.rules|type)=="object" and (.rules.ini|type)=="string" and (.rules.ini|length)<=262144 and
@@ -645,6 +662,25 @@ secure_start_worker() {
     kill -0 "$worker_pid" 2>/dev/null
 }
 
+secure_subscription_wake() (
+    # The HTTP reader launches this fixed action without passing request data.
+    umask 077
+    secure_init || exit 1
+    local status=failed temp data="$FILE_PATH/.salksd-data"
+    [[ -d "$data" && ! -L "$data" ]] || exit 1
+    if [[ -d "$SECURE_STATE/operation.lock" ]]; then
+        status=busy
+    elif secure_operation --ensure-running > "$SECURE_STATE/wake-operation.log" 2>&1; then
+        status=ok
+    fi
+    temp=$(mktemp "$data/.wake.XXXXXX") || exit 1
+    secure_jq -n --arg status "$status" --argjson at "$(date +%s)" \
+      '{status:$status,checked_at:$at}' > "$temp" && chmod 600 "$temp" && mv "$temp" "$data/wake.json" || {
+        rm -f "$temp"; exit 1;
+    }
+    [[ "$status" != failed ]]
+)
+
 secure_port_snapshot() {
     devil port list | awk '$1 ~ /^[0-9]+$/ && $2 ~ /^(tcp|udp)$/ {print $2 " " $1}'
 }
@@ -740,9 +776,22 @@ secure_operation() (
             rm -f -- "$SECURE_STATE/operation.lock/ledger"
             if [[ -n "$renew_bundle" ]]; then rm -f -- "$renew_bundle"; fi
         fi
+        if [[ "$action" == --ensure-running && "${worker_stopped:-0}" == 1 ]]; then secure_cleanup_runtime; fi
         rmdir "$SECURE_STATE/operation.lock" 2>/dev/null || :
         if [[ "${worker_stopped:-0}" == 1 ]]; then secure_start_worker || :; fi' EXIT
     load_config || exit 1
+    if [[ "$action" == --ensure-running ]]; then
+        # Recheck under the same lock used by port/share operations. A live core
+        # must not be restarted by an ordinary subscription request.
+        if [[ -n "$(secure_core_pids)" ]]; then
+            secure_start_worker
+            exit $?
+        fi
+        # An HTTP request may recover an installed identity, never initialize one.
+        for temp in server.json cert.pem private.key identity.json token; do
+            [[ -s "$SECURE_STATE/$temp" && ! -L "$SECURE_STATE/$temp" ]] || exit 1
+        done
+    fi
     if [[ "$action" == --backup-refresh ]]; then
         secure_backups_refresh
         exit $?
@@ -752,6 +801,8 @@ secure_operation() (
         secure_backups_prune "$request"
         exit $?
     fi
+    if [[ "$action" == --backup-delete ]]; then secure_backups_prune "$request" selected; exit $?; fi
+    if [[ "$action" == --backup-pin ]]; then secure_backups_pin "$request"; exit $?; fi
     secure_backup && secure_stop_workers || exit 1
     worker_stopped=1
     secure_storage_migrate && secure_restore_identity && secure_validate_state || exit 1
@@ -773,7 +824,7 @@ secure_operation() (
             secure_share_edit "$action" "$request" || exit 1
             renew_phase=ledger ;;
         --share-create|--share-revoke) secure_share_edit "$action" "$request" || exit 1 ;;
-        --restart|--change-ports|--sync-shares) ;;
+        --restart|--change-ports|--sync-shares|--ensure-running) ;;
         *) exit 1 ;;
     esac
     # Once revocation is committed, certificate/download/validation failures must
@@ -789,6 +840,7 @@ secure_operation() (
     fi
     # A revocation must never fall back to a configuration with expired accounts.
     secure_shares_apply "$CONFIG_FILE" || exit 1
+    if [[ "$action" == --ensure-running ]]; then ensure_required_ports || exit 1; fi
     [[ -x "$UNBOUND_EXEC" ]] || download_unbound_binary || exit 1
     "$UNBOUND_EXEC" check -c "$CONFIG_FILE" > "$SECURE_BACKUP/check.log" 2>&1 || {
         echo '配置检查失败，未启动新核心；检查记录保存在私有备份目录。' >&2

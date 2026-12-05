@@ -192,10 +192,70 @@ function acl_subscription(array $settings, array $base, string $directory, ?arra
     } finally { flock($lock,LOCK_UN);fclose($lock); }
 }
 
-function subscription_notices(?array $rulesStatus): array {
+function subscription_wake_launch(array $command): bool {
+    // Arguments come only from the encoded, operator-owned publication bundle.
+    // No token, query, user agent, protocol name or web form enters this command.
+    if (!function_exists('exec') || !function_exists('escapeshellarg')) { return false; }
+    $line=implode(' ',array_map('escapeshellarg',$command));
+    $output=[];$code=1;
+    exec('nohup '.$line.' </dev/null >/dev/null 2>&1 & echo $!', $output, $code);
+    return $code===0 && count($output)===1 && preg_match('/^[1-9][0-9]*$/D',trim($output[0]))===1;
+}
+
+function subscription_wake_status(string $directory): ?array {
+    try {
+        $value=json_decode((string)@file_get_contents($directory.'/wake.json'),true);
+        if (!is_array($value) || !in_array($value['status'] ?? '',['starting','ok','busy','failed','disabled'],true) ||
+            !is_int($value['checked_at'] ?? null)) { return null; }
+        if ($value['status']==='starting' && time()-$value['checked_at']>300) { $value['status']='failed'; }
+        return $value;
+    } catch (Throwable $e) { return null; }
+}
+
+function subscription_wake(array $bundle, string $directory): ?array {
+    if (!isset($bundle['wake'])) { return null; } // Older publications remain readable.
+    $command=$bundle['wake']['command'] ?? null;
+    if (!is_array($command) || array_keys($command)!==[0,1,2] ||
+        !is_string($command[0]) || !is_string($command[1]) || $command[2]!=='--ensure-running' ||
+        !preg_match('~^/[A-Za-z0-9_./-]+/bash$~D',$command[0]) ||
+        !preg_match('~^/[A-Za-z0-9_./-]+/logs/unbound_start\.sh$~D',$command[1])) {
+        return ['status'=>'disabled','checked_at'=>time()];
+    }
+    $lock=@fopen($directory.'/wake.lock','c');
+    if ($lock===false) { return ['status'=>'failed','checked_at'=>time()]; }
+    if (!flock($lock,LOCK_EX|LOCK_NB)) { fclose($lock);return subscription_wake_status($directory); }
+    try {
+        $state=subscription_wake_status($directory);$now=time();
+        $age=$now-(int)($state['checked_at'] ?? 0);
+        // Collapse simultaneous pulls; throttle failed recovery rather than create
+        // a new backup/download on every client retry. No new periodic task.
+        $wait=($state['status'] ?? '')==='starting' ? 300 : (in_array($state['status'] ?? '',['failed','disabled'],true)?30:5);
+        if ($state!==null && $age>=0 && $age<$wait) { return $state; }
+        $state=['status'=>'starting','checked_at'=>$now];
+        $temp=tempnam($directory,'.wake-');
+        if ($temp===false) { throw new RuntimeException('wake storage'); }
+        try {
+            $json=json_encode($state,JSON_THROW_ON_ERROR);
+            if (file_put_contents($temp,$json)!==strlen($json) || !chmod($temp,0600) || !rename($temp,$directory.'/wake.json')) {
+                throw new RuntimeException('wake storage');
+            }
+            try { $launched=subscription_wake_launch($command); } catch (Throwable $e) { $launched=false; }
+            if (!$launched) {
+                $state['status']='disabled';
+                file_put_contents($directory.'/wake.json',json_encode($state,JSON_THROW_ON_ERROR));
+            }
+            return $state;
+        } finally { if (is_file($temp)) { @unlink($temp); } }
+    } catch (Throwable $e) { return ['status'=>'failed','checked_at'=>time()]; }
+    finally { flock($lock,LOCK_UN);fclose($lock); }
+}
+
+function subscription_notices(?array $rulesStatus, ?array $wakeStatus=null): array {
     // A single presentation path for current and future operator notices.
     $notices=[];
     if (($rulesStatus['status'] ?? '')==='stale') { $notices[]=['en'=>'Rules update failed - using saved rules','zh'=>'规则更新失败，正在使用已保存规则']; }
+    if (($wakeStatus['status'] ?? '')==='disabled') { $notices[]=['en'=>'Core wake unavailable - check PHP execution permission','zh'=>'订阅唤醒不可用，请检查网站 PHP 执行权限']; }
+    if (($wakeStatus['status'] ?? '')==='failed') { $notices[]=['en'=>'Core recovery failed - check service','zh'=>'核心恢复失败，请检查服务及私有恢复记录']; }
     return $notices;
 }
 

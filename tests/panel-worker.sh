@@ -14,7 +14,7 @@ data="$FILE_PATH/.salksd-data"
 load_config() { :; }
 secure_operation() {
     [[ "$SALKSD_PANEL_IN_WORKER" == 1 ]]
-    case "$1" in --change-ports|--share-create|--share-renew|--share-revoke|--share-delete|--share-prune|--backup-refresh|--backup-prune|--rules-save) ;; *) return 1 ;; esac
+    case "$1" in --change-ports|--share-create|--share-renew|--share-revoke|--share-delete|--share-prune|--backup-refresh|--backup-prune|--backup-delete|--backup-pin|--rules-save) ;; *) return 1 ;; esac
     printf '%s\n' "${2:-all}" >> "$TEST_ROOT/operations"
     [[ "${FAIL_OPERATION:-0}" == 0 ]]
 }
@@ -95,3 +95,17 @@ for rules in '{mode:"url",ini:"[custom]"}' '{mode:"url",url:"",ini:"[custom]"}' 
     if secure_panel_poll; then echo 'ERROR: accepted invalid URL template task'; exit 1; fi
 done
 echo 'PASS: URL template tasks accepted with exact fields; missing/empty URL and unlisted fields rejected'
+for action in backup-delete backup-pin; do
+    secure_jq -n --arg action "$action" --argjson now "$(date +%s)" \
+      '{action:$action,id:("a"*32),created_at:$now,revision:("a"*64)} +
+      (if $action=="backup-delete" then {backup_ids:["20260101-000000-123-abcdef"]}
+       else {backup_id:"20260101-000000-123-abcdef",pinned:true} end)' > "$data/request.json"
+    secure_panel_poll
+    secure_jq -e --arg action "$action" '.status=="success" and .action==$action' "$data/result.json" >/dev/null
+done
+for ids in '[]' '["../elsewhere"]' '["20260101-000000-123-abcdef","20260101-000000-123-abcdef"]'; do
+    secure_jq -n --argjson now "$(date +%s)" --argjson ids "$ids" \
+      '{action:"backup-delete",id:("a"*32),created_at:$now,revision:("a"*64),backup_ids:$ids}' > "$data/request.json"
+    if secure_panel_poll; then echo 'ERROR: invalid selection accepted'; exit 1; fi
+done
+echo 'PASS: selected deletion and persistent pin tasks use exact field validation'

@@ -82,3 +82,48 @@ secure_operation --backup-prune all "$SECURE_STATE/request.json"
 secure_operation --backup-refresh all "$SECURE_STATE/request.json"
 [[ ! -d "$SECURE_STATE/operation.lock" ]]
 echo 'PASS: real cleanup dispatch neither creates backup nor restarts core'
+# Selected deletion never broadens its set; pins survive retention and reloads.
+for number in 10 11 12 13; do make_backup "202601${number}-000000-123-abcdef"; done
+secure_backups_refresh
+pin_request() {
+    secure_jq --arg id "$1" --argjson pinned "$2" '{backup_id:$id,pinned:$pinned,revision:.revision}' \
+      "$FILE_PATH/.salksd-data/backups.json" > "$SECURE_STATE/request.json"
+}
+select_request() {
+    secure_jq --argjson ids "$1" '{backup_ids:$ids,revision:.revision}' \
+      "$FILE_PATH/.salksd-data/backups.json" > "$SECURE_STATE/request.json"
+}
+pin_request 20260110-000000-123-abcdef true
+secure_operation --backup-pin all "$SECURE_STATE/request.json"
+secure_backups_refresh
+secure_jq -e 'any(.items[]; .id=="20260110-000000-123-abcdef" and .pinned and .protected)' "$FILE_PATH/.salksd-data/backups.json" >/dev/null
+select_request '["20260111-000000-123-abcdef","20260110-000000-123-abcdef"]'
+if secure_operation --backup-delete all "$SECURE_STATE/request.json"; then exit 1; fi
+[[ -d "$SECURE_STATE/backups/20260111-000000-123-abcdef" ]]
+select_request '["20260111-000000-123-abcdef","20260112-000000-123-abcdef"]'
+secure_operation --backup-delete all "$SECURE_STATE/request.json"
+[[ ! -e "$SECURE_STATE/backups/20260111-000000-123-abcdef" && ! -e "$SECURE_STATE/backups/20260112-000000-123-abcdef" ]]
+[[ -d "$SECURE_STATE/backups/20260110-000000-123-abcdef" && -d "$SECURE_STATE/backups/20260113-000000-123-abcdef" ]]
+# Isolate retention from the deliberate nested-symlink fixture above.
+make_request 2
+if [[ "$has_symlinks" == false ]]; then
+    secure_operation --backup-prune all "$SECURE_STATE/request.json"
+    [[ -d "$SECURE_STATE/backups/20260110-000000-123-abcdef" ]]
+fi
+pin_request 20260110-000000-123-abcdef false
+secure_operation --backup-pin all "$SECURE_STATE/request.json"
+select_request '["20260110-000000-123-abcdef"]'
+secure_operation --backup-delete all "$SECURE_STATE/request.json"
+[[ ! -e "$SECURE_STATE/backups/20260110-000000-123-abcdef" ]]
+for ids in '["../outside"]' '["20260113-000000-123-abcdef"]' '["20260201-000000-123-abcdef"]' \
+    '["20260102-000000-123-abcdef"]' '[]'; do
+    select_request "$ids"
+    if secure_operation --backup-delete all "$SECURE_STATE/request.json"; then exit 1; fi
+done
+select_request '["20260107-000000-123-abcdef"]'
+make_backup 20260114-000000-123-abcdef
+if secure_operation --backup-delete all "$SECURE_STATE/request.json"; then exit 1; fi
+printf 'broken\n' > "$SECURE_STATE/backup-pins.json"
+if secure_backups_catalog "$SECURE_STATE/bad-catalog.json"; then exit 1; fi
+[[ -d "$SECURE_STATE/backups/20260113-000000-123-abcdef" ]]
+echo 'PASS: selected IDs only, persistent pin/unpin, protected and unknown IDs, stale inventory and corrupt pins fail closed'
