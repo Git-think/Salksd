@@ -225,6 +225,28 @@ if ($method === 'POST') {
             $_SESSION['auth_until'] = time() + 1800;
             redirect_panel($panelPath, $mode === 'set' ? '管理密码已设置，其他登录已失效。' : '已取消额外密码；请保管好私密管理链接。');
         }
+        if ($action==='rescue' || $action==='rescue-resume') {
+            if (field($_POST,'confirmation')!=='RESCUE') { stop_request(400,'请确认救机操作及连接中断范围。'); }
+            if ($action==='rescue-resume') {
+                if (is_file($directory.'/running.json') || is_file($directory.'/request.json')) { stop_request(409,'仍有管理任务记录；请先检查中断任务及操作前备份，再恢复。'); }
+                if (is_file($directory.'/rescue-paused') && !unlink($directory.'/rescue-paused')) { throw new RuntimeException('storage'); }
+                write_json($directory.'/launch-error.json',[]);
+                write_json($directory.'/wake.json',['status'=>'busy','checked_at'=>0]);
+                redirect_panel($panelPath,'已允许自动恢复；仍须通过进程余量检查，保活会再次检查核心。');
+            }
+            $scope=field($_POST,'scope');
+            if (!in_array($scope,['service','account'],true)) { stop_request(400); }
+            $previous=read_json($directory.'/rescue-result.json');
+            $pending=explode("\n",(string)@file_get_contents($directory.'/rescue.request'));
+            if ((int)($previous['checked_at'] ?? 0)>time()-30 || (int)($pending[2] ?? 0)>time()-120) { stop_request(409,'救机请求尚在处理或刚完成，请稍后刷新。'); }
+            $temp=tempnam($directory,'.rescue-');
+            if ($temp===false) { throw new RuntimeException('storage'); }
+            try {
+                $body=$scope."\n".bin2hex(random_bytes(16))."\n".time()."\n";
+                if (file_put_contents($temp,$body)!==strlen($body) || !chmod($temp,0600) || !rename($temp,$directory.'/rescue.request')) { throw new RuntimeException('storage'); }
+            } finally { if (is_file($temp)) { @unlink($temp); } }
+            redirect_panel($panelPath,'救机请求已交给现有保活；通常数秒后执行，完成后暂停自动启动。请稍后刷新查看。');
+        }
         if (!in_array($action, ['change-ports','share-create','share-renew','share-revoke','share-delete','share-prune','backup-refresh','backup-prune','backup-delete','backup-pin','rules-save'], true)) { stop_request(400); }
         $task = ['id'=>bin2hex(random_bytes(16)), 'action'=>$action, 'created_at'=>time()];
         if ($action === 'rules-save') {
@@ -362,7 +384,8 @@ if (field($_GET, 'view') === 'status') {
     header('Content-Type: application/json; charset=utf-8');
     echo json_encode(['status'=>$state, 'message'=>$message, 'ports'=>$ports,'shares'=>$bundle['share_index'] ?? [],
         'backups'=>read_json($directory . '/backups.json'),'rules_revision'=>$rulesRevision,'rules_status'=>$rulesStatus,
-        'notices'=>subscription_notices($rulesStatus,$wakeStatus),'core_status'=>$wakeStatus], JSON_UNESCAPED_UNICODE);
+        'notices'=>subscription_notices($rulesStatus,$wakeStatus),'core_status'=>$wakeStatus,
+        'rescue'=>read_json($directory.'/rescue-result.json')], JSON_UNESCAPED_UNICODE);
     exit;
 }
 $notice = (string)($_SESSION['notice'] ?? '');
@@ -410,6 +433,15 @@ table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:9px;bord
 <form method="post"><input type="hidden" name="csrf" value="<?= h($csrf) ?>"><input type="hidden" name="action" value="change-ports">
 <input type="hidden" name="protocol" value="all"><button class="port-action" id="change-ports" <?= in_array($state, ['queued','running'], true) ? 'disabled' : '' ?>>更换全部端口</button></form>
 <small>单独更换只改变选中端口，其余端口保持不变。操作前自动备份，重启时连接会短暂中断。完成后请更新客户端订阅。</small></section>
+<section><h2>进程救机</h2>
+<p>清理后暂停自动启动，保留保活、可识别的 SSH 登录会话及 PHP 面板进程。全账号清理会中断 FRPC 等其他应用；不删除配置或备份。</p>
+<?php foreach (['service'=>'清理本服务','account'=>'清理本账号其他进程'] as $scope=>$label): ?>
+<form method="post" class="rescue-form"><input type="hidden" name="csrf" value="<?= h($csrf) ?>"><input type="hidden" name="action" value="rescue"><input type="hidden" name="scope" value="<?= h($scope) ?>">
+<label><input type="checkbox" name="confirmation" value="RESCUE" required>我确认<?= $scope==='account'?'中断本账号其他应用，暂停自动启动':'中断本服务连接，暂停自动启动' ?></label><button><?= h($label) ?></button></form>
+<?php endforeach ?>
+<p id="rescue-status" role="status"></p>
+<form method="post"><input type="hidden" name="csrf" value="<?= h($csrf) ?>"><input type="hidden" name="action" value="rescue-resume"><input type="hidden" name="confirmation" value="RESCUE"><button>恢复自动运行</button></form>
+<small>由现有保活处理，无单独调用地址。保活已停止、正阻塞于其他任务、进程表无法读取或网站无法响应时，不能保证救机；外部定时任务仍可能重新启动其他应用。</small></section>
 <section><h2>管理密码</h2><p><?= $config['password_hash'] === '' ? '当前未设置额外密码。持有完整私密管理链接的人可以更换端口和设置密码。' : '已开启密码保护。修改或取消密码需要验证当前密码。' ?></p>
 <form method="post"><input type="hidden" name="csrf" value="<?= h($csrf) ?>"><input type="hidden" name="action" value="password">
 <?php if ($config['password_hash'] !== ''): ?><label for="current_password">当前密码</label><input id="current_password" name="current_password" type="password" autocomplete="current-password" required maxlength="72"><?php endif ?>
@@ -517,8 +549,17 @@ function renderRulesStatus(status) {
 }
 function renderCoreStatus(status) {
   const messages={failed:'核心恢复失败，请检查服务及私有恢复记录。',disabled:'订阅唤醒不可用，请检查网站 PHP 执行权限。',starting:'正在检查核心，停止时将自动恢复。',busy:'服务正在执行其他操作，稍后拉取订阅会再次检查。'};
-  const box=document.getElementById('core-status');box.hidden=!messages[status?.status];box.textContent=messages[status?.status] || '';
+  const reasons={'process-limit':'进程余量不足，已阻止启动并预留 SSH 名额。','process-count':'无法统计进程，已阻止启动。',paused:'救机后自动启动已暂停；排查后可点击恢复自动运行。'};
+  const message=reasons[status?.reason] || messages[status?.status] || '';
+  const box=document.getElementById('core-status');box.hidden=!message;box.textContent=message;
 }
+function renderRescue(result) {
+  const box=document.getElementById('rescue-status');
+  box.textContent=!result ? '' : result.status==='completed' ? '最近救机已执行，已发送 '+result.signalled+' 次终止信号；自动启动仍需手动恢复。' : '救机未能读取进程表，未执行清理；自动启动已暂停。';
+}
+for (const form of document.querySelectorAll('.rescue-form')) form.addEventListener('submit',event=>{
+  if (!confirm(form.elements.scope.value==='account'?'确认清理本账号其他进程？FRPC 等应用与代理连接会中断。':'确认中断本服务连接并暂停自动启动？')) event.preventDefault();
+});
 function sizeText(kib) { return kib<1024 ? kib+' KiB' : (kib/1024).toFixed(1)+' MiB'; }
 function renderBackups(catalog, busy) {
   if(backupCatalog?.revision!==catalog?.revision) backupSelection.clear();
@@ -614,6 +655,7 @@ async function refreshStatus() {
     if (!response.ok) { throw new Error('status'); }
     const data = await response.json();
     renderCoreStatus(data.core_status);
+    renderRescue(data.rescue);
     if (!rulesDirty && data.rules_revision!==rulesRevision) { location.reload(); return; }
     document.getElementById('status').textContent = data.message;
     renderRulesStatus(data.rules_status);
@@ -630,6 +672,7 @@ async function refreshStatus() {
 setInterval(refreshStatus, 3000);
 renderRulesStatus(<?= json_encode($rulesStatus,JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>);
 renderCoreStatus(<?= json_encode($wakeStatus,JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>);
+renderRescue(<?= json_encode(read_json($directory.'/rescue-result.json'),JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>);
 renderShares(<?= json_encode($bundle['share_index'] ?? [], JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>, <?= in_array($state, ['queued','running'], true) ? 'true' : 'false' ?>);
 renderBackups(<?= json_encode(read_json($directory . '/backups.json'), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>, <?= in_array($state, ['queued','running'], true) ? 'true' : 'false' ?>);
 </script>

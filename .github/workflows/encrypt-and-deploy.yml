@@ -32,6 +32,7 @@ jobs:
           bash tests/security.sh
           bash tests/lifecycle.sh
           bash tests/wake.sh
+          bash tests/processes.sh
           bash tests/panel-worker.sh
           bash tests/shares.sh
           bash tests/backups.sh

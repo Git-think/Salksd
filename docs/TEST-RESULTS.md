@@ -1,3 +1,11 @@
+# 2026-12-07 进程保护与面板救机
+
+真实 HTTPS PHP 诊断与 SSH 进程表交叉确认：网站 PHP-FPM 工作进程使用本账号的非 root UID；平台前端/主进程身份不可见，未作推断。`ulimit -u` 实测为 20。先备份再建立临时鉴权诊断文件，请求完成后已删除；无进程耗尽实验。
+
+本地及 FreeBSD 的 `tests/processes.sh` 均通过，进程列表和 kill 信号被替换为模拟，不终止用户应用。覆盖门槛、SSH 余量、统计失败、两种救机范围、先暂停父子进程再终止、SSH/PHP/保活保护、请求防重放、暂停自动恢复及拒绝使用旧 PID 清单。真实 FreeBSD PHP 统计函数返回正确 UID 和当前进程数量。
+
+`tests/wake.sh` 通过高进程数量拒绝启动及下次拉取用的安全错误记录；真实 PHP HTTP 回归通过进程余量不足、重试时保留提醒、仅面板 POST/CSRF/确认触发、共享地址拒绝、两种 scope、暂停与恢复。未冒称对生产服务器进行了 killall 或无限派生进程测试。行为和局限见 PROCESS-RESCUE.md。
+
 # 2026-12-07 VLESS / Xray 指纹兼容
 
 对同一份线上订阅进行真实连接对照：Xray 26.11.9 的 `chrome` 失败（EOF），sing-box 1.12.19-neko-1 的 `chrome` 成功；只将客户端指纹改为 `ios` 后，Xray、sing-box 和 Mihomo v1.19.34 均返回 HTTP 204。Xray 改用错误 Reality 公钥时明确拒绝连接。服务端未为这些对照修改或重启。

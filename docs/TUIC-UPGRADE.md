@@ -1,5 +1,7 @@
 # unbound 安全订阅升级
 
+2026-12-07：新增启动进程余量检查、订阅启动失败提醒，以及面板“清理本服务 / 清理本账号其他进程”和手动恢复；范围、SSH 保护、暂停行为和限制见 [PROCESS-RESCUE.md](PROCESS-RESCUE.md)。
+
 2026-12-07：VLESS 的默认 TLS 指纹修正为 `ios`，解决当前 Xray `chrome` 握手与原有 Reality 服务端不兼容的问题；仍进行 Reality 公钥认证，SNI 与服务端身份保持。测试、涉及的代码和客户端操作见 [VLESS-XRAY-COMPAT.md](VLESS-XRAY-COMPAT.md)。
 
 2026-11-28 追加的持久化编码、备份清理、单字母路径和 ACL4SSR 本地转换见 [STORAGE-AND-RULES.md](STORAGE-AND-RULES.md)。该文覆盖下文旧版关于明文状态、直接 tar 恢复和原订阅文件名的说明。执行状态以测试记录为准。

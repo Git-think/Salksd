@@ -8,6 +8,7 @@ WORKDIR="$TEST_ROOT/site/logs"; FILE_PATH="$TEST_ROOT/site/public_html"
 SALKSD_STATE_DIR="$TEST_ROOT/state"
 mkdir -p "$WORKDIR" "$FILE_PATH/.salksd-data"
 secure_init
+secure_process_count() { SALKSD_PROCESS_COUNT=7; }
 load_config() { :; }
 secure_core_pids() { [[ ! -f "$TEST_ROOT/alive" ]] || echo 99101; }
 secure_start_worker() { : > "$TEST_ROOT/worker"; }
@@ -55,3 +56,9 @@ if secure_subscription_wake; then echo 'ERROR: recovery failure reported healthy
 [[ ! -f "$CONFIG_FILE" && ! -f "$UNBOUND_EXEC" && ! -d "$SECURE_STATE/operation.lock" ]]
 secure_jq -e '.status=="failed"' "$FILE_PATH/.salksd-data/wake.json" >/dev/null
 echo 'PASS: recovery uses backup, identity and account filter; failure releases lock and removes temporary runtime files'
+
+secure_process_count() { SALKSD_PROCESS_COUNT=19; }
+if secure_subscription_wake; then echo 'ERROR: high process count started recovery'; exit 1; fi
+secure_jq -e '.reason=="process-limit" and .count==19' "$FILE_PATH/.salksd-data/launch-error.json" >/dev/null
+[[ ! -f "$TEST_ROOT/alive" && ! -d "$SECURE_STATE/operation.lock" ]]
+echo 'PASS: exhausted-account wake refuses work and persists a sanitized reason for the next subscription'

@@ -3,6 +3,7 @@
 set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 source "$ROOT/lib/unbound-secure.sh"
+secure_process_count() { SALKSD_PROCESS_COUNT=7; }
 fixture=$1
 suite=$(mktemp -d "$fixture/renewal-ops.XXXXXX")
 for phase in preflight publish missing-entry success; do (

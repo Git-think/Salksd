@@ -253,10 +253,11 @@ secure_share_lease() {
       '{generation:$generation,start:$start,pid:$pid,deadline:$deadline}' > "$SECURE_STATE/core-lease.new") || return 1
     mv "$SECURE_STATE/core-lease.new" "$SECURE_STATE/core-lease" || return 1
     (( deadline > 0 )) || return 0
+    secure_process_guard 2 || return 1
     nohup bash "$WORKDIR/unbound_start.sh" --share-watch "$generation" > "$SECURE_STATE/share-watch.log" 2>&1 < /dev/null &
     local watcher=$!
     sleep 1
-    kill -0 "$watcher" 2>/dev/null
+    kill -0 "$watcher" 2>/dev/null || { secure_launch_error share-watch; return 1; }
 }
 
 secure_share_watch() {

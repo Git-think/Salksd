@@ -192,6 +192,18 @@ function acl_subscription(array $settings, array $base, string $directory, ?arra
     } finally { flock($lock,LOCK_UN);fclose($lock); }
 }
 
+function subscription_process_count(): ?int {
+    if (!function_exists('proc_open') || !function_exists('posix_geteuid')) { return null; }
+    $pipes=[];
+    // Direct argv avoids an extra shell and only inspects this account's PIDs.
+    $process=@proc_open(['/bin/ps','-U',(string)posix_geteuid(),'-o','pid='],
+        [0=>['file','/dev/null','r'],1=>['pipe','w'],2=>['file','/dev/null','w']],$pipes);
+    if (!is_resource($process)) { return null; }
+    $text=stream_get_contents($pipes[1],65536);fclose($pipes[1]);$exit=proc_close($process);
+    if ($exit!==0 || !is_string($text) || !preg_match('/^\s*[0-9]+(?:\s+[0-9]+)*\s*$/D',$text)) { return null; }
+    return count(preg_split('/\s+/',trim($text)));
+}
+
 function subscription_wake_launch(array $command): bool {
     // Arguments come only from the encoded, operator-owned publication bundle.
     // No token, query, user agent, protocol name or web form enters this command.
@@ -204,7 +216,13 @@ function subscription_wake_launch(array $command): bool {
 
 function subscription_wake_status(string $directory): ?array {
     try {
+        if (is_file($directory.'/rescue-paused')) { return ['status'=>'failed','reason'=>'paused','checked_at'=>time()]; }
         $value=json_decode((string)@file_get_contents($directory.'/wake.json'),true);
+        $error=json_decode((string)@file_get_contents($directory.'/launch-error.json'),true);
+        if (is_array($error) && in_array($error['reason'] ?? '',['process-limit','process-count','core-start','worker-start','share-watch','paused'],true) &&
+            is_int($error['checked_at'] ?? null) && ($error['checked_at']>=(int)($value['checked_at'] ?? 0) || ($value['status'] ?? '')==='failed')) {
+            $error['checked_at']=max($error['checked_at'],(int)($value['checked_at'] ?? 0));return $error;
+        }
         if (!is_array($value) || !in_array($value['status'] ?? '',['starting','ok','busy','failed','disabled'],true) ||
             !is_int($value['checked_at'] ?? null)) { return null; }
         if ($value['status']==='starting' && time()-$value['checked_at']>300) { $value['status']='failed'; }
@@ -214,6 +232,7 @@ function subscription_wake_status(string $directory): ?array {
 
 function subscription_wake(array $bundle, string $directory): ?array {
     if (!isset($bundle['wake'])) { return null; } // Older publications remain readable.
+    if (is_file($directory.'/rescue-paused')) { return subscription_wake_status($directory); }
     $command=$bundle['wake']['command'] ?? null;
     if (!is_array($command) || array_keys($command)!==[0,1,2] ||
         !is_string($command[0]) || !is_string($command[1]) || $command[2]!=='--ensure-running' ||
@@ -231,7 +250,14 @@ function subscription_wake(array $bundle, string $directory): ?array {
         // a new backup/download on every client retry. No new periodic task.
         $wait=($state['status'] ?? '')==='starting' ? 300 : (in_array($state['status'] ?? '',['failed','disabled'],true)?30:5);
         if ($state!==null && $age>=0 && $age<$wait) { return $state; }
-        $state=['status'=>'starting','checked_at'=>$now];
+        $previous=$state;
+        $count=subscription_process_count();
+        if ($count===null || $count+6>17) {
+            $state=['status'=>'failed','reason'=>$count===null?'process-count':'process-limit','count'=>$count,'ceiling'=>17,'checked_at'=>$now];
+        } else {
+            $state=['status'=>'starting','checked_at'=>$now];
+            if (in_array($previous['status'] ?? '',['failed','disabled'],true)) { $state['previous_failure']=$previous; }
+        }
         $temp=tempnam($directory,'.wake-');
         if ($temp===false) { throw new RuntimeException('wake storage'); }
         try {
@@ -239,6 +265,7 @@ function subscription_wake(array $bundle, string $directory): ?array {
             if (file_put_contents($temp,$json)!==strlen($json) || !chmod($temp,0600) || !rename($temp,$directory.'/wake.json')) {
                 throw new RuntimeException('wake storage');
             }
+            if ($state['status']==='failed') { return $state; }
             try { $launched=subscription_wake_launch($command); } catch (Throwable $e) { $launched=false; }
             if (!$launched) {
                 $state['status']='disabled';
@@ -253,9 +280,16 @@ function subscription_wake(array $bundle, string $directory): ?array {
 function subscription_notices(?array $rulesStatus, ?array $wakeStatus=null): array {
     // A single presentation path for current and future operator notices.
     $notices=[];
+    if (($wakeStatus['status'] ?? '')==='starting' && is_array($wakeStatus['previous_failure'] ?? null)) { $wakeStatus=$wakeStatus['previous_failure']; }
     if (($rulesStatus['status'] ?? '')==='stale') { $notices[]=['en'=>'Rules update failed - using saved rules','zh'=>'规则更新失败，正在使用已保存规则']; }
     if (($wakeStatus['status'] ?? '')==='disabled') { $notices[]=['en'=>'Core wake unavailable - check PHP execution permission','zh'=>'订阅唤醒不可用，请检查网站 PHP 执行权限']; }
-    if (($wakeStatus['status'] ?? '')==='failed') { $notices[]=['en'=>'Core recovery failed - check service','zh'=>'核心恢复失败，请检查服务及私有恢复记录']; }
+    if (($wakeStatus['status'] ?? '')==='failed') {
+        $reason=$wakeStatus['reason'] ?? '';
+        if ($reason==='process-limit') { $notices[]=['en'=>'Process slots low - startup blocked; SSH slots reserved','zh'=>'进程余量不足，已停止启动并预留 SSH 名额；请在面板检查或救机']; }
+        elseif ($reason==='process-count') { $notices[]=['en'=>'Process count unavailable - startup blocked','zh'=>'无法确认本账号进程数，已停止启动以保留救机空间']; }
+        elseif ($reason==='paused') { $notices[]=['en'=>'Service paused after rescue - resume in panel','zh'=>'救机后已暂停自动启动，请排查后在面板恢复']; }
+        else { $notices[]=['en'=>'Core recovery failed - check service','zh'=>'核心恢复失败，请检查服务及私有恢复记录']; }
+    }
     return $notices;
 }
 

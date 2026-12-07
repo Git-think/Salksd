@@ -2,6 +2,9 @@
 # Shared source; tools/build_obfuscated.py embeds it in both distributed scripts.
 # Never source this file from a subscription or from public_html.
 SALKSD_SECURITY_VERSION=1
+# SALKSD PROCESS BEGIN
+source "$(dirname "${BASH_SOURCE[0]}")/unbound-process.sh" || return 1
+# SALKSD PROCESS END
 # SALKSD STORAGE BEGIN
 source "$(dirname "${BASH_SOURCE[0]}")/unbound-storage.sh" || return 1
 # SALKSD STORAGE END
@@ -565,6 +568,8 @@ secure_panel_wait() {
     # mailbox between maintenance passes, without adding a resident process.
     local elapsed
     for ((elapsed=0; elapsed<300; elapsed+=5)); do
+        secure_rescue_poll || :
+        [[ ! -f "$FILE_PATH/.salksd-data/rescue-paused" ]] || return 0
         secure_shares_poll || :
         secure_panel_poll || :
         sleep 5
@@ -642,11 +647,13 @@ secure_stop_workers() {
 }
 
 secure_start_core() {
+    [[ ! -f "$FILE_PATH/.salksd-data/rescue-paused" ]] || { secure_launch_error paused; return 1; }
     secure_shares_apply "$CONFIG_FILE" || return 1
+    secure_process_guard 5 || return 1
     nohup "$UNBOUND_EXEC" run -c "$CONFIG_FILE" >"${SECURE_BACKUP:-$SECURE_STATE}/startup.log" 2>&1 < /dev/null &
     local started=$!
     sleep 2
-    kill -0 "$started" 2>/dev/null || return 1
+    kill -0 "$started" 2>/dev/null || { secure_launch_error core-start; return 1; }
     secure_share_lease "$started" || { kill "$started" 2>/dev/null || :; return 1; }
 }
 
@@ -658,22 +665,26 @@ secure_cleanup_runtime() {
 secure_start_worker() {
     [[ "${SALKSD_PANEL_IN_WORKER:-0}" != 1 ]] || return 0
     [[ -z "$(secure_worker_pids)" ]] || return 0
+    secure_process_guard 2 || return 1
     nohup "$WORKDIR/unbound_start.sh" >"$WORKDIR/keepalive.log" 2>&1 < /dev/null &
     local worker_pid=$!
     sleep 1
-    kill -0 "$worker_pid" 2>/dev/null
+    kill -0 "$worker_pid" 2>/dev/null || { secure_launch_error worker-start; return 1; }
 }
 
 secure_subscription_wake() (
     # The HTTP reader launches this fixed action without passing request data.
     umask 077
-    secure_init || exit 1
     local status=failed temp data="$FILE_PATH/.salksd-data"
     [[ -d "$data" && ! -L "$data" ]] || exit 1
+    [[ ! -f "$data/rescue-paused" ]] || { secure_launch_error paused; exit 1; }
+    secure_process_guard 5 || exit 1
+    secure_init || exit 1
     if [[ -d "$SECURE_STATE/operation.lock" ]]; then
         status=busy
     elif secure_operation --ensure-running > "$SECURE_STATE/wake-operation.log" 2>&1; then
         status=ok
+        [[ ! -L "$data/launch-error.json" ]] && printf '{}\n' > "$data/launch-error.json"
     fi
     temp=$(mktemp "$data/.wake.XXXXXX") || exit 1
     secure_jq -n --arg status "$status" --argjson at "$(date +%s)" \
@@ -782,6 +793,9 @@ secure_operation() (
         rmdir "$SECURE_STATE/operation.lock" 2>/dev/null || :
         if [[ "${worker_stopped:-0}" == 1 ]]; then secure_start_worker || :; fi' EXIT
     load_config || exit 1
+    case "$action" in --backup-*|--rules-save|--share-delete|--share-prune) ;;
+        *) [[ ! -f "$FILE_PATH/.salksd-data/rescue-paused" ]] || { secure_launch_error paused; exit 1; } ;;
+    esac
     if [[ "$action" == --ensure-running ]]; then
         # Recheck under the same lock used by port/share operations. A live core
         # must not be restarted by an ordinary subscription request.
@@ -805,6 +819,7 @@ secure_operation() (
     fi
     if [[ "$action" == --backup-delete ]]; then secure_backups_prune "$request" selected; exit $?; fi
     if [[ "$action" == --backup-pin ]]; then secure_backups_pin "$request"; exit $?; fi
+    secure_process_guard 5 || exit 1
     secure_backup && secure_stop_workers || exit 1
     worker_stopped=1
     secure_storage_migrate && secure_restore_identity && secure_validate_state || exit 1

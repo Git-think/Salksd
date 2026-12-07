@@ -167,6 +167,7 @@ read_variables() {
 }
 
 install_unbound() {
+secure_process_guard 5 || return 1
 declare -A FILE_MAP
 secure_init && secure_backup || return 1
 if [[ -s "$WORKDIR/keepalive.conf" ]]; then
@@ -186,7 +187,7 @@ reading "\n确定继续安装吗？(直接回车即确认安装)【y/n】: " cho
         check_port
         check_website
         read_variables
-        download_unbound
+        download_unbound || return 1
         get_links
       ;;
     [Nn]) exit 0 ;;
@@ -473,9 +474,10 @@ fi
 secure_capture_config unbound.conf || return 1
 
 if [ -e "$(basename ${FILE_MAP[web]})" ]; then
+    secure_process_guard 5 || return 1
     nohup ./"$(basename ${FILE_MAP[web]})" run -c unbound.conf >/dev/null 2>&1 &
     sleep 2
-    pgrep -x "$(basename ${FILE_MAP[web]})" > /dev/null && green "$(basename ${FILE_MAP[web]}) is running" || { red "$(basename ${FILE_MAP[web]}) is not running, restarting..."; pkill -x "$(basename ${FILE_MAP[web]})" && nohup ./"$(basename ${FILE_MAP[web]})" run -c unbound.conf >/dev/null 2>&1 & sleep 2; purple "$(basename ${FILE_MAP[web]}) restarted"; }
+    pgrep -x "$(basename ${FILE_MAP[web]})" > /dev/null && green "$(basename ${FILE_MAP[web]}) is running" || { red "$(basename ${FILE_MAP[web]}) is not running, restarting..."; secure_process_guard 5 || return 1; pkill -x "$(basename ${FILE_MAP[web]})" && nohup ./"$(basename ${FILE_MAP[web]})" run -c unbound.conf >/dev/null 2>&1 & sleep 2; purple "$(basename ${FILE_MAP[web]}) restarted"; }
     local started_core
     started_core=$(secure_core_pids | head -n 1)
     CONFIG_FILE=unbound.conf secure_share_lease "$started_core" || { kill "$started_core" 2>/dev/null || :; return 1; }
@@ -554,6 +556,7 @@ install_keepalive () {
 
     chmod +x "$KEEPALIVE_SCRIPT_PATH"
 
+    secure_process_guard 2 || return 1
     # Kill any existing keep-alive script process
     pkill -f "unbound_start.sh" >/dev/null 2>&1
 
@@ -584,6 +587,8 @@ fi
 pkill -f "unbound_start.sh" >/dev/null 2>&1
 
 # Start the new keep-alive script in the background
+source "\$KEEPALIVE_SCRIPT_PATH" || exit 1
+secure_process_guard 2 || exit 1
 nohup "\$KEEPALIVE_SCRIPT_PATH" >/dev/null 2>&1 &
 
 # Wait a moment and check if it started successfully

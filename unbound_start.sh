@@ -309,9 +309,15 @@ case "${1:-}" in
     --ensure-running) secure_subscription_wake; exit $? ;;
     --restart|--change-ports) secure_operation "$1" "${2:-all}"; exit $? ;;
 esac
+secure_init || exit 1
 log_message "Keep-alive service started."
 
 while true; do
+  secure_rescue_poll || :
+  if [[ -f "$FILE_PATH/.salksd-data/rescue-paused" ]]; then
+    sleep 2
+    continue
+  fi
   if load_config; then
     secure_init || exit 1
     check_ssl_cert

@@ -33,7 +33,11 @@ def run(php):
         # cache, router and persisted task handling remain under test.
         runtime=runtime.replace('function acl_fetch(string $url): string {','function acl_network_fetch(string $url): string {',1)
         runtime=runtime.replace('function subscription_wake_launch(array $command): bool {','function fixture_actual_wake_launch(array $command): bool {',1)
+        runtime=runtime.replace('function subscription_process_count(): ?int {','function fixture_actual_process_count(): ?int {',1)
         runtime += '''
+function subscription_process_count(): ?int {
+    $path=__DIR__.'/process-count';return is_file($path)?(int)file_get_contents($path):7;
+}
 function subscription_wake_launch(array $command): bool {
     file_put_contents(__DIR__.'/wake-launches',json_encode($command)."\\n",FILE_APPEND);
     return !is_file(__DIR__.'/wake-disabled');
@@ -440,6 +444,46 @@ require __DIR__ . '/secure-sub.php';
             (data/'wake.json').write_text(json.dumps({'status':'ok','checked_at':int(time.time())}))
             assert json.loads(request(feed,browser=False)[1])==payload
             print('PASS: valid GET wakes; unauthorized/browser/HEAD/expired requests do not; duplicate suppression, retries and bilingual notices')
+            (root/'process-count').write_text('19')
+            (data/'wake.json').write_text(json.dumps({'status':'ok','checked_at':0}))
+            before=launches.read_text()
+            failure=request(feed,browser=False)
+            assert failure[2]['X-Subscription-Core-Status']=='failed' and launches.read_text()==before
+            assert 'Process slots low' in failure[1] and '进程余量不足' in failure[1]
+            # Failure is retained while the next asynchronous attempt is in progress.
+            (root/'process-count').write_text('7')
+            error=json.loads((data/'wake.json').read_text());error['checked_at']=int(time.time())-31
+            (data/'wake.json').write_text(json.dumps(error))
+            retry=request(feed,browser=False)
+            assert retry[2]['X-Subscription-Core-Status']=='starting' and 'Process slots low' in retry[1]
+            assert 'Process slots low' in request(feed,browser=False)[1]
+            (data/'wake.json').write_text(json.dumps({'status':'ok','checked_at':int(time.time())}))
+            assert json.loads(request(feed,browser=False)[1])==payload
+            csrf,html,_=page(main)
+            assert '清理本服务' in html and '清理本账号其他进程' in html
+            assert request(main,{'action':'rescue','scope':'account','confirmation':'RESCUE','csrf':'0'*64})[0]==403
+            assert request(main,{'action':'rescue','scope':'account','csrf':csrf})[0]==400
+            assert request(main,{'action':'rescue','scope':'all-users','confirmation':'RESCUE','csrf':csrf})[0]==400
+            assert request(dict(main,action='rescue',scope='account'))[0]==200 and not (data/'rescue.request').exists()
+            assert request(share,{'action':'rescue','scope':'account','confirmation':'RESCUE'},browser=False)[:2]==(200,cover)
+            for scope in ['service','account']:
+                csrf,_,_=page(main)
+                before=launches.read_text()
+                assert request(main,{'action':'rescue','scope':scope,'confirmation':'RESCUE','csrf':csrf})[0]==303
+                parts=(data/'rescue.request').read_text().splitlines()
+                assert parts[0]==scope and re.fullmatch('[a-f0-9]{32}',parts[1]) and len(parts)==3
+                assert launches.read_text()==before
+                csrf,_,_=page(main)
+                assert request(main,{'action':'rescue','scope':scope,'confirmation':'RESCUE','csrf':csrf})[0]==409
+                (data/'rescue.request').write_text('')
+            (data/'rescue-paused').write_text('fixture')
+            before=launches.read_text();paused=request(feed,browser=False)
+            assert 'Service paused after rescue' in paused[1] and launches.read_text()==before
+            csrf,_,_=page(main)
+            assert request(main,{'action':'rescue-resume','confirmation':'RESCUE','csrf':csrf})[0]==303
+            assert not (data/'rescue-paused').exists()
+            (data/'wake.json').write_text(json.dumps({'status':'ok','checked_at':int(time.time())}))
+            print('PASS: low-process refusal, next-pull persistent warnings, panel-only rescue, CSRF, scope validation, no GET/share trigger, pause and resume')
             assert all(b'SALKSD-STORE-1:' in p.read_bytes() for p in (data/'sessions').iterdir() if p.is_file())
             (data / 'panel.json').write_text('{broken')
             assert request(main)[0] == 503
