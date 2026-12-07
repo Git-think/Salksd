@@ -232,6 +232,8 @@ secure_render_payload() {
     secure_cert_valid "$SECURE_STATE/cert.pem" "$SECURE_STATE/private.key" "$name" || return 1
     fingerprint=$(openssl x509 -in "$SECURE_STATE/cert.pem" -noout -fingerprint -sha256 | cut -d= -f2 | tr -d ':' | tr 'A-F' 'a-f')
     [[ "$fingerprint" =~ ^[0-9a-f]{64}$ ]] || return 1
+    # The bundled legacy Reality server requires a classical X25519 handshake.
+    # iOS works across Xray/sing-box/Mihomo; recent Xray Chrome offers hybrid ML-KEM.
     secure_jq -n --slurpfile config "$source" --slurpfile identity "$SECURE_STATE/identity.json" \
       --rawfile cert "$SECURE_STATE/cert.pem" --arg sni "$name" --arg prefix "$prefix" '
       {outbounds: [$config[0].inbounds[] | . as $i |
@@ -244,7 +246,7 @@ secure_render_payload() {
            tls:{enabled:true,server_name:$sni,insecure:false,alpn:["h3"],certificate:[$cert]}}
         elif .type == "vless" then
           {type:"vless",tag:"VLESS",server:.listen,server_port:.listen_port,uuid:.users[0].uuid,flow:.users[0].flow,
-           tls:{enabled:true,server_name:.tls.server_name,insecure:false,utls:{enabled:true,fingerprint:"chrome"},
+           tls:{enabled:true,server_name:.tls.server_name,insecure:false,utls:{enabled:true,fingerprint:"ios"},
                 reality:{enabled:true,public_key:$identity[0].public_key,short_id:(.tls.reality.short_id[0] // "")}}}
         else empty end | .tag = ($prefix + "-" + .tag)]}' > "$stage/p01" || return 1
     # Explicit legacy compatibility feed requested by the operator. Never merge it into the secure feed.
@@ -258,7 +260,7 @@ secure_render_payload() {
            AllowInsecure:(.tls.insecure|tostring),Sni:.tls.server_name,Alpn:((.tls.alpn // [])|join(",")),
            Username:(if .type=="tuic" then .uuid else "" end),Password:(if .type=="vless" then .uuid else .password end),
            Cert:((.tls.certificate // [])|join("\n")),PublicKey:(.tls.reality.public_key // ""),ShortId:(.tls.reality.short_id // ""),
-           Fingerprint:(if .type=="vless" then "chrome" else "" end),
+           Fingerprint:(.tls.utls.fingerprint // ""),
            ProtoExtraObj:{CongestionControl:(.congestion_control // null),Flow:(.flow // null)}} |
           "v2rayn://" + (if .ConfigType==8 then "tuic" elif .ConfigType==7 then "hysteria2" else "vless" end) + "/" +
           (tojson | @base64 | gsub("\\+";"-") | gsub("/";"_") | gsub("=";""))' \
@@ -279,7 +281,7 @@ secure_render_payload() {
       else
         "vless://"+(.uuid|@uri)+"@"+$host+":"+(.server_port|tostring)+
         "?encryption=none&flow="+(.flow|@uri)+"&security=reality&sni="+(.tls.server_name|@uri)+
-        "&fp=chrome&pbk="+(.tls.reality.public_key|@uri)+"&type=tcp&headerType=none#"+$tag
+        "&fp="+(.tls.utls.fingerprint|@uri)+"&pbk="+(.tls.reality.public_key|@uri)+"&type=tcp&headerType=none#"+$tag
       end' "$stage/p02" > "$stage/p04" || return 1
     # JSON is also valid YAML; building through secure_jq avoids YAML interpolation bugs.
     secure_jq --arg fp "$fingerprint" '
@@ -293,7 +295,7 @@ secure_render_payload() {
            alpn:.tls.alpn,"skip-cert-verify":false,fingerprint:$fp,udp:true}
         else
           {name:.tag,type:"vless",server:.server,port:.server_port,uuid:.uuid,flow:.flow,tls:true,udp:true,
-           servername:.tls.server_name,"skip-cert-verify":false,"client-fingerprint":"chrome",
+           servername:.tls.server_name,"skip-cert-verify":false,"client-fingerprint":.tls.utls.fingerprint,
            "reality-opts":{"public-key":.tls.reality.public_key,"short-id":.tls.reality.short_id}}
         end],"proxy-groups":[{name:"PROXY",type:"select",proxies:[.outbounds[].tag]}],rules:["MATCH,PROXY"]}' \
       "$stage/p01" > "$stage/p05" || return 1
@@ -892,7 +894,7 @@ secure_operation() (
 )
 
 secure_refresh_legacy() {
-    # Preserve connection parameters while updating ports and requested ASCII labels.
+    # Refresh ports/labels and migrate the former default Reality fingerprint.
     [[ -f "$FILE_PATH/list.txt" ]] || return 0
     local v t h prefix
     prefix=$(secure_node_prefix) || return 1
@@ -902,6 +904,7 @@ secure_refresh_legacy() {
     secure_read "$FILE_PATH/list.txt" | sed -E -e "s#^(vless://[^@]*@[^:]*:)[0-9]+#\\1$v#" \
       -e "s#^(tuic://[^@]*@[^:]*:)[0-9]+#\\1$t#" \
       -e "s#^(hysteria2://[^@]*@[^:]*:)[0-9]+#\\1$h#" \
+      -e 's~^(vless://[^#]*[?&])fp=chrome([&#]|$)~\1fp=ios\2~' \
       -e "s|^(vless://[^#]*)(#.*)?$|\\1#${prefix}-VLESS|" \
       -e "s|^(tuic://[^#]*)(#.*)?$|\\1#${prefix}-TUIC%20%5BSkipVerify%5D|" \
       -e "s|^(hysteria2://[^#]*)(#.*)?$|\\1#${prefix}-HY2%20%5BSkipVerify%5D|" \

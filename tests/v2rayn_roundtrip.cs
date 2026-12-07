@@ -42,6 +42,26 @@ foreach (var notice in notices)
 if (notices.Count == 2) Console.WriteLine("PASS: English and Chinese notices imported and retained with synthetic addresses");
 foreach (var node in imported)
 {
+    if (node.ConfigType == EConfigType.VLESS && !notices.Any(n => n.Remarks == node.Remarks))
+    {
+        var vlessBefore = original.Single(n => n.ConfigType == EConfigType.VLESS && n.Remarks == node.Remarks);
+        if (node.Fingerprint != "ios" || node.PublicKey != vlessBefore.PublicKey ||
+            node.Sni != vlessBefore.Sni || node.GetProtocolExtra().Flow != "xtls-rprx-vision")
+            throw new Exception("VLESS identity/fingerprint changed during export/reimport");
+        var vlessConfig = new Config { CoreBasicItem = new CoreBasicItem(), HysteriaItem = new HysteriaItem() };
+        var vlessContext = new CoreConfigContext { Node=node, AppConfig=vlessConfig, RunCoreType=ECoreType.Xray };
+        var vlessService = new CoreConfigV2rayService(vlessContext);
+        var vlessMethod = typeof(CoreConfigV2rayService).GetMethod("BuildProxyOutbound", BindingFlags.NonPublic|BindingFlags.Instance)!;
+        var vlessOutbound = (Outbounds4Ray)vlessMethod.Invoke(vlessService, new object[] { "proxy" })!;
+        if (vlessOutbound.streamSettings.security != "reality" ||
+            vlessOutbound.streamSettings.realitySettings?.fingerprint != "ios" ||
+            vlessOutbound.streamSettings.realitySettings.publicKey != node.PublicKey ||
+            vlessOutbound.streamSettings.realitySettings.serverName != node.Sni ||
+            vlessOutbound.settings.flow != "xtls-rprx-vision" || vlessOutbound.settings.id != node.Password)
+            throw new Exception("VLESS fingerprint/identity missing from generated Xray outbound");
+        Console.WriteLine("PASS: VLESS URI import, export/reimport and real Xray outbound keep ios and Reality identity");
+        continue;
+    }
     if (node.ConfigType is not (EConfigType.TUIC or EConfigType.Hysteria2)) continue;
     var before = original.Single(n => n.ConfigType == node.ConfigType && n.Remarks == node.Remarks);
     var legacy = before.GetAllowInsecure();

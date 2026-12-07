@@ -75,8 +75,18 @@ secure_jq -e 'all(.outbounds[]|select(.type!="vless"); .tls.insecure == true and
 secure_jq -e 'all(.proxies[]|select(.["skip-cert-verify"]==true); .sni=="www.bing.com")' "$SECURE_STATE/$GEN/p09" >/dev/null
 secure_jq -e 'all(.proxies[]; .["skip-cert-verify"]==false) and (.proxies[]|select(.type=="tuic")|.["reduce-rtt"]==false and (.fingerprint|length)==64)' "$SECURE_STATE/$GEN/p05" >/dev/null
 [[ $(secure_read "$SECURE_STATE/$GEN/p03" | wc -l) -eq 3 ]]
-secure_read "$SECURE_STATE/$GEN/p04" > "$FILE_PATH/list.txt"
+secure_jq -e '.outbounds[]|select(.type=="vless")|
+  .tls.utls.fingerprint=="ios" and .tls.insecure==false and .flow=="xtls-rprx-vision"' "$SECURE_STATE/$GEN/p08" >/dev/null
+secure_jq -e '.proxies[]|select(.type=="vless")|
+  .["client-fingerprint"]=="ios" and .["skip-cert-verify"]==false and .flow=="xtls-rprx-vision"' "$SECURE_STATE/$GEN/p09" >/dev/null
+secure_jq -r '.content.p07|@base64d' "$FILE_PATH/.salksd-data/bundle.json" | grep '^vless://' | grep -Fq '&fp=ios&'
+secure_read "$SECURE_STATE/$GEN/p03" | grep '^v2rayn://vless/' | cut -d/ -f4 | secure_jq -R -e \
+  'gsub("-";"+")|gsub("_";"/")|@base64d|fromjson|.Fingerprint=="ios" and .AllowInsecure=="false"' >/dev/null
+# An existing list has the old Chrome default. Refresh must change only fp, ports and labels.
+secure_read "$SECURE_STATE/$GEN/p04" | sed 's/&fp=ios\&/\&fp=chrome\&/' > "$FILE_PATH/list.txt"
 secure_refresh_legacy
+secure_read "$FILE_PATH/list.txt" | grep '^vless://' | grep -Fq '&fp=ios&'
+cmp <(secure_read "$SECURE_STATE/$GEN/p04" | grep '^vless://') <(secure_read "$FILE_PATH/list.txt" | grep '^vless://')
 secure_read "$FILE_PATH/list.txt" | grep -Fq '#PL-s16-TUIC%20%5BSkipVerify%5D'
 secure_read "$FILE_PATH/list.txt" | grep -Fq '#PL-s16-HY2%20%5BSkipVerify%5D'
 secure_jq '.inbounds[0].listen_port=45999' "$SECURE_STATE/server.json" > "$WORKDIR/changed.json"

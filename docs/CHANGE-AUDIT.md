@@ -1,5 +1,7 @@
 # 本轮追加授权说明
 
+2026-12-07：修复实际复现的 Xray / VLESS Reality 握手兼容问题。仅将生成的 VLESS 默认 TLS 指纹由 `chrome` 改为 `ios`，各订阅格式从同一原生字段派生，旧列表刷新仅迁移原 `fp=chrome`。SNI、Reality 公钥、账号、端口、核心二进制及证书流程保持。用户已明确授权后续修改完成测试后直接推送；提交/推送使用 Git-think，日常账号保持 OnlineMo。详见 VLESS-XRAY-COMPAT.md。
+
 2026-12-05 新增订阅拉取唤醒、备份勾选删除及钉住。详见 WAKE-AND-BACKUPS.md：固定 `--ensure-running` 入口只恢复既有身份，使用原操作锁，正常运行不重启；网站显式开启 Serv00 `php_exec`，不调整 `open_basedir`。备份删除只接受清单内 ID，钉住与最近完整恢复点均由后端保护。新增 `backup-pins.json` 为权限 600 的非秘密元数据，并纳入备份。没有启用定时清理，也没有改造 Node.js 或 MTProxy。
 
 2026-12-02 新增分享续期。`lib/sub-router.php` 在每条有效或自然到期的分享旁增加续期按钮，管理面板以原到期时间提交请求。`lib/unbound-shares.sh` 的 `secure_share_edit()` 在操作锁内比较旧期限，检查撤销及删除记录，再仅更新对应的 `expires_at`。`lib/unbound-secure.sh` 的 `secure_panel_poll()` 和 `secure_operation()` 校验续期请求，备份后同步账号、到期守护及订阅。`secure_renewal_published()` 同时核对分享地址对应的发布内容与面板期限，预检或发布失败由 `secure_rollback_renewal()` 恢复操作前的期限。使用和撤销规则见 TUIC-UPGRADE.md。

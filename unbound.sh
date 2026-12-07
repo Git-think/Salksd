@@ -613,7 +613,7 @@ NAME=$(secure_node_prefix) || return 1
 secure_capture_config "$WORKDIR/unbound.conf" || return 1
 yellow "以下普通分享链接兼容旧客户端，HY2/TUIC 不验证证书；带证书的节点通过原自适应订阅更新\n"
 cat > $FILE_PATH/list.txt <<EOF
-vless://$UUID@$available_ip:$VLESS_PORT?encryption=none&flow=xtls-rprx-vision&security=reality&sni=$SNI&fp=chrome&pbk=$public_key&type=tcp&headerType=none#$NAME-VLESS
+vless://$UUID@$available_ip:$VLESS_PORT?encryption=none&flow=xtls-rprx-vision&security=reality&sni=$SNI&fp=ios&pbk=$public_key&type=tcp&headerType=none#$NAME-VLESS
 
 hysteria2://$UUID@$available_ip:$HY2_PORT/?sni=www.bing.com&alpn=h3&insecure=1#$NAME-HY2%20%5BSkipVerify%5D
 

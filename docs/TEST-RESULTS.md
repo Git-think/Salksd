@@ -1,3 +1,11 @@
+# 2026-12-07 VLESS / Xray 指纹兼容
+
+对同一份线上订阅进行真实连接对照：Xray 26.11.9 的 `chrome` 失败（EOF），sing-box 1.12.19-neko-1 的 `chrome` 成功；只将客户端指纹改为 `ios` 后，Xray、sing-box 和 Mihomo v1.19.34 均返回 HTTP 204。Xray 改用错误 Reality 公钥时明确拒绝连接。服务端未为这些对照修改或重启。
+
+调用 v2rayN 7.25.6 真实源码完成 VLESS 导入、导出再导入及 Xray outbound 生成，确认 `ios`、SNI、公钥和 Vision 均保留；同次运行的 TUIC/HY2 PEM 与兼容节点回归通过。没有把核心连接和源码生成器测试称为用户 GUI 实测。原因、逐处修改及回滚方式见 VLESS-XRAY-COMPAT.md。
+
+本地完整 `tests/security.sh` 通过，包含各格式指纹一致、旧 VLESS 列表迁移、五节点及证书复用、URL 稳定、特殊字符、默认规则快照和损坏身份拒绝。指定原始基线的保留行为检查、源脚本/混淆产物 Shell 语法、混淆解码与源码一致性及 Git diff 检查均通过。平台 PHP 开关在离线环境不可用的提示为预期，不代表本地执行了服务器初始化。
+
 # 2026-12-06 云端发布与部署
 
 用户授权推送后，源码 `744da2c` 通过 Git-think 凭据推送 main，作者和提交者均为 Git-think。GitHub Actions `47539274494` 全部成功，生成 unbound 发布 `147550af941fa96eff90bfe0e239f73b6b4a1f4b`；该分支仍只有 `unbound.sh` 和 `unbound_start.sh`。两个云端产物与已测试的本地构建逐字节相同，发布提交由原有 workflow 的 github-actions[bot] 生成。
