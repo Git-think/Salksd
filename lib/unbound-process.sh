@@ -41,18 +41,18 @@ secure_process_guard() {
 
 secure_rescue_rows() {
     # Called only in process substitution: replace that child rather than fork a pipeline.
-    exec ps -U "$UID" -o pid= -o ppid= -o comm= -o args=
+    LC_ALL=C exec ps -U "$UID" -o pid= -o ppid= -o comm= -o lstart= -o args=
 }
 
 secure_rescue_snapshot() {
-    local pid parent name args executable path rest role seen=0 line
+    local pid parent name day month date clock year args executable path rest role seen=0 line
     local -a rows=()
-    while read -r pid parent name args; do
+    while read -r pid parent name day month date clock year args; do
         [[ "$pid" =~ ^[0-9]+$ && "$parent" =~ ^[0-9]+$ && -n "$name" ]] || continue
         role=other
         read -r executable path rest <<< "$args"
         if [[ "${executable##*/}" == bash && "$path" == "$WORKDIR/unbound_start.sh" ]]; then role=service; fi
-        rows+=("$pid $parent ${name##*/} $role")
+        rows+=("$pid $parent ${name##*/} $role $day $month $date $clock $year")
         [[ "$pid" != "$BASHPID" ]] || seen=1
     done < <(secure_rescue_rows 2>/dev/null)
     (( seen == 1 )) || return 1
@@ -61,11 +61,12 @@ secure_rescue_snapshot() {
 }
 
 secure_rescue_targets() {
-    local scope=$1 pid parent name role row changed=1 core=0 line
-    local -A parents=() names=() roles=() protected=() selected=()
+    local scope=$1 pid parent name role row changed=1 core=0 line start core_start=''
+    local -a parts=()
+    local -A parents=() names=() roles=() starts=() protected=() selected=()
     for row in "${SALKSD_RESCUE_ROWS[@]}"; do
-        read -r pid parent name role <<< "$row"
-        parents[$pid]=$parent; names[$pid]=$name; roles[$pid]=$role
+        read -r pid parent name role start <<< "$row"
+        parents[$pid]=$parent; names[$pid]=$name; roles[$pid]=$role; starts[$pid]=$start
         if [[ "$name" == sshd* || "$name" == php-fpm* || "$name" == ps ]]; then protected[$pid]=1; fi
     done
     protected[$BASHPID]=1; protected[$$]=1
@@ -82,11 +83,14 @@ secure_rescue_targets() {
     if [[ -f "$SECURE_STATE/core-lease" ]]; then
         while IFS= read -r line; do
             if [[ "$line" =~ \"pid\"[[:space:]]*:[[:space:]]*([0-9]+) ]]; then core=${BASH_REMATCH[1]}; fi
+            if [[ "$line" =~ \"start\"[[:space:]]*:[[:space:]]*\"([^\"]+)\" ]]; then
+                read -r -a parts <<< "${BASH_REMATCH[1]}"; core_start="${parts[*]}"
+            fi
         done < "$SECURE_STATE/core-lease"
     fi
     for pid in "${!parents[@]}"; do
         [[ -z "${protected[$pid]:-}" ]] || continue
-        if [[ "$scope" == account || "${roles[$pid]}" == service || ( "$pid" == "$core" && "${names[$pid]}" == unbound ) ]]; then selected[$pid]=1; fi
+        if [[ "$scope" == account || "${roles[$pid]}" == service || ( "$pid" == "$core" && "${names[$pid]}" == unbound && -n "$core_start" && "${starts[$pid]}" == "$core_start" ) ]]; then selected[$pid]=1; fi
     done
     # Include descendants of this worker/its tasks without crossing protected sessions.
     while (( changed )); do

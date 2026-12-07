@@ -412,6 +412,7 @@ table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:9px;bord
 .notice{padding:12px;border-left:3px solid #93c5fd;background:#1f2937}small{display:block;margin-top:9px;color:#b7c2d2}
 .warning{border-left-color:#fbbf24;color:#fde68a}
 .backup-list{max-height:280px;overflow:auto} .backup-list td{font-size:14px}
+.rescue-form input[type=checkbox]{width:auto;margin-right:8px}
 </style>
 </head>
 <body><main><h1>节点管理</h1><p class="muted">更换端口后，订阅地址保持不变。</p>

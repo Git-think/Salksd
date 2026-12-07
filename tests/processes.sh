@@ -25,15 +25,15 @@ echo 'PASS: account-wide admission boundaries, SSH reserve and unknown-count ref
 rescue_pid=$BASHPID
 secure_rescue_rows() {
     [[ "${MOCK_SNAPSHOT_FAIL:-0}" == 0 ]] || return 1
-    printf '%s 1 bash /bin/bash %s/unbound_start.sh\n' "$rescue_pid" "$WORKDIR"
-    printf '99101 1 sshd-session sshd-session\n99102 99101 bash -bash\n'
-    printf '99103 99102 bash /bin/bash runaway.sh\n99104 99103 sleep sleep 9\n'
-    printf '99105 1 php-fpm php-fpm\n99106 1 frpc frpc\n'
-    printf '99107 1 unbound ./unbound run -c ./unbound.conf\n'
-    printf '99108 1 bash /bin/bash %s/unbound_start.sh --share-watch abc\n' "$WORKDIR"
-    printf '99109 %s sleep sleep 5\n' "$rescue_pid"
+    printf '%s 1 bash Mon Dec 7 01:02:03 2026 /bin/bash %s/unbound_start.sh\n' "$rescue_pid" "$WORKDIR"
+    printf '99101 1 sshd-session Mon Dec 7 01:02:03 2026 sshd-session\n99102 99101 bash Mon Dec 7 01:02:03 2026 -bash\n'
+    printf '99103 99102 bash Mon Dec 7 01:02:03 2026 /bin/bash runaway.sh\n99104 99103 sleep Mon Dec 7 01:02:03 2026 sleep 9\n'
+    printf '99105 1 php-fpm Mon Dec 7 01:02:03 2026 php-fpm\n99106 1 frpc Mon Dec 7 01:02:03 2026 frpc\n'
+    printf '99107 1 unbound Mon Dec 7 01:02:03 2026 ./unbound run -c ./unbound.conf\n'
+    printf '99108 1 bash Mon Dec 7 01:02:03 2026 /bin/bash %s/unbound_start.sh --share-watch abc\n' "$WORKDIR"
+    printf '99109 %s sleep Mon Dec 7 01:02:03 2026 sleep 5\n' "$rescue_pid"
 }
-printf '{"pid":99107}\n' > "$SECURE_STATE/core-lease"
+printf '{"pid":99107,"start":"Mon Dec  7 01:02:03 2026"}\n' > "$SECURE_STATE/core-lease"
 kill() { printf '%s\n' "$*" >> "$TEST_ROOT/signals"; }
 queue() {
     local stamp;printf -v stamp '%(%s)T' -1
@@ -49,6 +49,12 @@ done
 before=$(wc -l < "$TEST_ROOT/signals")
 secure_rescue_poll
 [[ $(wc -l < "$TEST_ROOT/signals") == "$before" ]]
+: > "$TEST_ROOT/signals"
+printf '{"pid":99107,"start":"Mon Dec  7 09:09:09 2026"}\n' > "$SECURE_STATE/core-lease"
+queue service dddddddddddddddddddddddddddddddd
+secure_rescue_poll
+if grep -q -- '-- 99107$' "$TEST_ROOT/signals"; then echo 'ERROR: reused core PID targeted'; exit 1; fi
+printf '{"pid":99107,"start":"Mon Dec  7 01:02:03 2026"}\n' > "$SECURE_STATE/core-lease"
 : > "$TEST_ROOT/signals"
 queue account bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 secure_rescue_poll

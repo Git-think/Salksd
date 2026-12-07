@@ -309,6 +309,7 @@ case "${1:-}" in
     --ensure-running) secure_subscription_wake; exit $? ;;
     --restart|--change-ports) secure_operation "$1" "${2:-all}"; exit $? ;;
 esac
+secure_process_guard 2 || exit 1
 secure_init || exit 1
 log_message "Keep-alive service started."
 

@@ -65,6 +65,9 @@ and their descendants. **Clean other account processes** also selects other
 account applications, including FRPC and scripts that keep creating children.
 Both preserve the handling worker, its ancestors, recognizable SSH daemon/login
 shell processes and PHP-FPM workers. No other user's processes are enumerated.
+Service-only cleanup matches the saved core PID and process start time, so an old
+lease cannot target a new process that reused its PID. A direct keepalive start
+also passes the process guard before entering its background loop.
 
 Rescue first writes a persistent pause marker. The keepalive and subscription
 wake then leave the core stopped until the operator clicks **Resume automatic
@@ -101,6 +104,10 @@ no GET or share trigger, pending-request coalescing, warning persistence during
 retry, pause, resume, and successful warning removal. The PHP process-count
 function also ran against the actual FreeBSD account table. These tests do not
 claim to have executed account-wide kill or exhausted the production server.
+
+Local Edge tests clicked both rescue forms, verified their confirmation and
+POST requests, checked the paused state, resumed the synthetic service, and
+checked desktop/mobile layout. No production rescue button was clicked.
 
 ## Files and rollback
 

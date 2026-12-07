@@ -6,6 +6,8 @@
 
 `tests/wake.sh` 通过高进程数量拒绝启动及下次拉取用的安全错误记录；真实 PHP HTTP 回归通过进程余量不足、重试时保留提醒、仅面板 POST/CSRF/确认触发、共享地址拒绝、两种 scope、暂停与恢复。未冒称对生产服务器进行了 killall 或无限派生进程测试。行为和局限见 PROCESS-RESCUE.md。
 
+本地 Edge 实际点击两种救机表单并验证确认、POST、暂停提示、恢复及桌面/手机布局。补充直接保活启动的进程门槛、核心 PID 与启动时间共同匹配，模拟测试确认旧 lease 不会误选已复用的 PID。
+
 # 2026-12-07 VLESS / Xray 指纹兼容
 
 对同一份线上订阅进行真实连接对照：Xray 26.11.9 的 `chrome` 失败（EOF），sing-box 1.12.19-neko-1 的 `chrome` 成功；只将客户端指纹改为 `ios` 后，Xray、sing-box 和 Mihomo v1.19.34 均返回 HTTP 204。Xray 改用错误 Reality 公钥时明确拒绝连接。服务端未为这些对照修改或重启。
