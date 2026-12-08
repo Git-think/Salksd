@@ -1,0 +1,23 @@
+name: Check unbound_m upstream updates
+
+on:
+  schedule:
+    - cron: '23 4 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Rebuild and revalidate even when the selected version is already published
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  update:
+    if: github.repository == 'Git-think/Salksd'
+    permissions:
+      contents: write
+    uses: Git-think/Salksd/.github/workflows/build-unbound-m.yml@unbound_m
+    with:
+      force: ${{ inputs.force || false }}
