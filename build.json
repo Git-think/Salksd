@@ -1,0 +1,53 @@
+{
+  "assets": {
+    "SHA256SUMS": {
+      "git_blob_sha": "7d1365bd4af5918a2a8a70a8ce54ccfca1196a18",
+      "sha256": "7bb67dfa67369abe1d75816b3feb22ee74878e69d7bf7b8029954cddeca21524",
+      "size": 159,
+      "url": "https://raw.githubusercontent.com/Git-think/Salksd/aec9e9b15495c0e8f3b3967a3c9d68e74214e1e7/SHA256SUMS"
+    },
+    "info.json": {
+      "git_blob_sha": "30efa123d7ce3a2b532b9a35b824af417b6a1162",
+      "sha256": "cf3a6e54667800bff7983caa694f9a1623257b393e57693e2487c73a547ece73",
+      "size": 1080,
+      "url": "https://raw.githubusercontent.com/Git-think/Salksd/aec9e9b15495c0e8f3b3967a3c9d68e74214e1e7/info.json"
+    },
+    "unbound_m.tar.gz": {
+      "git_blob_sha": "de03d664bae38152f6f23795aa6795f7e6c94ff2",
+      "sha256": "11f3cc83d785997375017e49478356c8d89b8865558563b4d4562c326025ae14",
+      "size": 5279068,
+      "url": "https://raw.githubusercontent.com/Git-think/Salksd/aec9e9b15495c0e8f3b3967a3c9d68e74214e1e7/unbound_m.tar.gz"
+    }
+  },
+  "build": {
+    "branch": "unbound_m",
+    "commit": "aec9e9b15495c0e8f3b3967a3c9d68e74214e1e7",
+    "key": "unbound-m-v1.15.0-cd177fda4cff-f00dfa849b6b"
+  },
+  "recipe_sha256": "f00dfa849b6b59fdad3e7663aba9c8235a3166f0ac1076b36f1788f1cfd13424",
+  "schema": 1,
+  "source": {
+    "commit": "cd177fda4cff0b2b9619d1e27194d0069d8321a7",
+    "repository": "dolonet/mtg-multi",
+    "tag": "v1.15.0"
+  },
+  "tests": {
+    "freebsd": {
+      "binary_sha256": "6a93c2d8fc5e0e65d22c6af289d58001d2a4799816e76d3121a19c10aaf9b55e",
+      "checks": [
+        "native-version",
+        "two-secret-loopback-startup",
+        "unlink-running-executable",
+        "remove-user-reload-after-unlink",
+        "invalid-reload-keeps-active-secrets",
+        "remove-config-after-acknowledgement",
+        "graceful-stop",
+        "restart-with-same-secret-and-unlink"
+      ],
+      "passed": true,
+      "release": "14.3-RELEASE",
+      "system": "FreeBSD"
+    },
+    "upstream_go_tests": "passed"
+  }
+}
