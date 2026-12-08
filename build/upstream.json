@@ -1,0 +1,9 @@
+{
+  "repository": "dolonet/mtg-multi",
+  "channel": "stable-release",
+  "minimum_tag": "v1.15.0",
+  "minimum_commit": "cd177fda4cff0b2b9619d1e27194d0069d8321a7",
+  "goos": "freebsd",
+  "goarch": "amd64",
+  "freebsd_test_release": "14.3"
+}
