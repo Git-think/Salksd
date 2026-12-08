@@ -1,0 +1,34 @@
+{
+  "build_key": "unbound-m-v1.15.0-cd177fda4cff-f00dfa849b6b",
+  "freebsd_test_release": "14.3",
+  "go_version": "go version go1.26.11 linux/amd64",
+  "goarch": "amd64",
+  "goos": "freebsd",
+  "recipe_commit": "b8cd8a7a5307450a68d35d1952f81535e3d2dbcb",
+  "recipe_sha256": "f00dfa849b6b59fdad3e7663aba9c8235a3166f0ac1076b36f1788f1cfd13424",
+  "schema": 1,
+  "source": {
+    "commit": "cd177fda4cff0b2b9619d1e27194d0069d8321a7",
+    "repository": "dolonet/mtg-multi",
+    "tag": "v1.15.0"
+  },
+  "tests": {
+    "freebsd": {
+      "binary_sha256": "6a93c2d8fc5e0e65d22c6af289d58001d2a4799816e76d3121a19c10aaf9b55e",
+      "checks": [
+        "native-version",
+        "two-secret-loopback-startup",
+        "unlink-running-executable",
+        "remove-user-reload-after-unlink",
+        "invalid-reload-keeps-active-secrets",
+        "remove-config-after-acknowledgement",
+        "graceful-stop",
+        "restart-with-same-secret-and-unlink"
+      ],
+      "passed": true,
+      "release": "14.3-RELEASE",
+      "system": "FreeBSD"
+    },
+    "upstream_go_tests": "passed"
+  }
+}
