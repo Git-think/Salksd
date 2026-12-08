@@ -740,7 +740,7 @@ secure_recover_operation() {
 }
 
 secure_replace_ports() {
-    local variable proto old candidate attempt added
+    local variable proto old candidate attempt added current
     local variables=()
     case "${1:-all}" in
         all) variables=(VLESS_PORT TUIC_PORT HY2_PORT) ;;
@@ -776,8 +776,13 @@ secure_replace_ports() {
                 [[ ! -d "$SECURE_STATE/port-transaction" ]] || return 1
                 continue
             fi
-            if devil port add "$proto" "$candidate" >/dev/null 2>&1 && secure_port_snapshot | grep -qx "$proto $candidate"; then
+            if devil port add "$proto" "$candidate" >/dev/null 2>&1; then
+                # Record a successful mutation before any further observation.
+                # Avoid grep -q pipelines: an early reader exit can SIGPIPE the
+                # shell snapshot writer and falsely fail under pipefail.
                 printf '%s %s\n' "$proto" "$candidate" >> "$SECURE_BACKUP/added-ports"
+                current=$(secure_port_snapshot) || return 1
+                secure_ports_has "$current" "$proto $candidate" || return 1
                 printf -v "$variable" '%s' "$candidate"
                 added=true
                 break

@@ -72,6 +72,21 @@ for target in vless tuic hysteria2; do
     [[ "$(sort "$TEST_ROOT/ports")" == "$(printf 'tcp 40001\nudp 40002\nudp 40003\n' | sort)" ]]
 done
 echo 'PASS: individual VLESS/TUIC/HY2 changes leave both unselected ports unchanged'
+# Reproduce the native shell writer case: a grep -q reader can close its pipe
+# after the matching line while the writer still emits the final registration.
+secure_port_snapshot() {
+    local proto port
+    while read -r proto port; do
+        printf '%s %s\n' "$proto" "$port"
+        command sleep 0.02
+    done < "$TEST_ROOT/ports"
+}
+VLESS_PORT=40001; TUIC_PORT=40002; HY2_PORT=40003
+secure_replace_ports tuic
+[[ "$TUIC_PORT" != 40002 && $(wc -l < "$SECURE_BACKUP/added-ports") -eq 1 ]]
+secure_ports_rollback
+[[ "$(sort "$TEST_ROOT/ports")" == "$(printf 'tcp 40001\nudp 40002\nudp 40003\n' | sort)" ]]
+echo 'PASS: complete snapshot read prevents early-pipe SIGPIPE and retains every successful allocation for rollback'
 # In-process web tasks must not kill their worker/subshells with inherited argv.
 secure_worker_pids() { printf '99190\n99191\n'; }
 secure_core_pids() { [[ -f "$TEST_ROOT/core-stopped" ]] || printf '99192\n'; }
