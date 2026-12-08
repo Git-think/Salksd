@@ -5,6 +5,9 @@ SALKSD_SECURITY_VERSION=1
 # SALKSD PROCESS BEGIN
 source "$(dirname "${BASH_SOURCE[0]}")/unbound-process.sh" || return 1
 # SALKSD PROCESS END
+# SALKSD PORTS BEGIN
+source "$(dirname "${BASH_SOURCE[0]}")/unbound-ports.sh" || return 1
+# SALKSD PORTS END
 # SALKSD STORAGE BEGIN
 source "$(dirname "${BASH_SOURCE[0]}")/unbound-storage.sh" || return 1
 # SALKSD STORAGE END
@@ -650,10 +653,19 @@ secure_start_core() {
     [[ ! -f "$FILE_PATH/.salksd-data/rescue-paused" ]] || { secure_launch_error paused; return 1; }
     secure_shares_apply "$CONFIG_FILE" || return 1
     secure_process_guard 5 || return 1
+    local required
+    required=$(secure_core_ports "$CONFIG_FILE") || { secure_launch_error port-register; return 1; }
+    secure_ports_with "$required" restore secure_start_core_registered
+}
+
+secure_start_core_registered() {
     nohup "$UNBOUND_EXEC" run -c "$CONFIG_FILE" >"${SECURE_BACKUP:-$SECURE_STATE}/startup.log" 2>&1 < /dev/null &
     local started=$!
     sleep 2
     kill -0 "$started" 2>/dev/null || { secure_launch_error core-start; return 1; }
+    local required
+    required=$(secure_core_ports "$CONFIG_FILE") || { kill "$started" 2>/dev/null || :; return 1; }
+    secure_ports_wait "$started" "$required" || { kill "$started" 2>/dev/null || :; return 1; }
     secure_share_lease "$started" || { kill "$started" 2>/dev/null || :; return 1; }
 }
 
@@ -693,10 +705,6 @@ secure_subscription_wake() (
     }
     [[ "$status" != failed ]]
 )
-
-secure_port_snapshot() {
-    devil port list | awk '$1 ~ /^[0-9]+$/ && $2 ~ /^(tcp|udp)$/ {print $2 " " $1}'
-}
 
 secure_ports_rollback() {
     local proto port failed=0
@@ -755,6 +763,19 @@ secure_replace_ports() {
         for attempt in {1..30}; do
             candidate=$(shuf -i 10000-65535 -n 1)
             [[ "$candidate" != "$old" ]] || continue
+            grep -qx "$proto $candidate" "$SECURE_BACKUP/port-snapshot" && continue
+            if [[ "$proto" == udp && ( "$candidate" == "$TUIC_PORT" || "$candidate" == "$HY2_PORT" ) ]]; then continue; fi
+            if ! grep -qx "$proto $old" "$SECURE_BACKUP/port-snapshot"; then
+                # A listener may intentionally be unregistered between starts.
+                # Probe a replacement with the same temporary-slot transaction.
+                if secure_ports_with "$proto $candidate" restore :; then
+                    printf -v "$variable" '%s' "$candidate"
+                    added=true
+                    break
+                fi
+                [[ ! -d "$SECURE_STATE/port-transaction" ]] || return 1
+                continue
+            fi
             if devil port add "$proto" "$candidate" >/dev/null 2>&1 && secure_port_snapshot | grep -qx "$proto $candidate"; then
                 printf '%s %s\n' "$proto" "$candidate" >> "$SECURE_BACKUP/added-ports"
                 printf -v "$variable" '%s' "$candidate"
@@ -774,7 +795,7 @@ secure_operation() (
     # Invoked by the worker with --restart / --change-ports; no installer/reset path.
     umask 077
     local action=$1 protocol=${2:-all} request=${3:-} worker_stopped=0 renew_phase='' renew_bundle=''
-    local temp
+    local temp operation_status
     local -a renew_temporaries=()
     case "$protocol" in all|vless|tuic|hysteria2) ;; *) exit 1 ;; esac
     secure_init || exit 1
@@ -782,7 +803,9 @@ secure_operation() (
         echo '已有重启或端口操作在进行；请稍后再试。' >&2
         exit 1
     fi
-    trap 'if (( $? != 0 )) && [[ -n "$renew_phase" ]]; then
+    local SALKSD_OPERATION_HELD=1
+    trap 'operation_status=$?
+        if (( operation_status != 0 )) && [[ -n "$renew_phase" ]]; then
             secure_rollback_renewal "$renew_phase" "$renew_bundle" "${renew_temporaries[@]}" || echo "续期恢复失败，请检查操作前备份。" >&2
         fi
         if [[ "$action" == --share-renew ]]; then
@@ -790,8 +813,10 @@ secure_operation() (
             if [[ -n "$renew_bundle" ]]; then rm -f -- "$renew_bundle"; fi
         fi
         if [[ "$action" == --ensure-running && "${worker_stopped:-0}" == 1 ]]; then secure_cleanup_runtime; fi
+        secure_ports_restore || operation_status=1
         rmdir "$SECURE_STATE/operation.lock" 2>/dev/null || :
-        if [[ "${worker_stopped:-0}" == 1 ]]; then secure_start_worker || :; fi' EXIT
+        if [[ "${worker_stopped:-0}" == 1 ]]; then secure_start_worker || :; fi
+        exit "$operation_status"' EXIT
     load_config || exit 1
     case "$action" in --backup-*|--rules-save|--share-delete|--share-prune) ;;
         *) [[ ! -f "$FILE_PATH/.salksd-data/rescue-paused" ]] || { secure_launch_error paused; exit 1; } ;;

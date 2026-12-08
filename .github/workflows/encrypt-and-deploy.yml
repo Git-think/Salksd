@@ -31,6 +31,7 @@ jobs:
           python3 tests/baseline.py
           bash tests/security.sh
           bash tests/lifecycle.sh
+          bash tests/ports.sh
           bash tests/wake.sh
           bash tests/processes.sh
           bash tests/panel-worker.sh

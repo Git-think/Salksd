@@ -13,7 +13,7 @@ def source(name):
     start = text.index("# SALKSD LIBRARY BEGIN")
     end = text.index("# SALKSD LIBRARY END", start) + len("# SALKSD LIBRARY END")
     library = (ROOT / "lib/unbound-secure.sh").read_text(encoding="utf-8")
-    for marker, filename in [('PROCESS', 'unbound-process.sh'), ('STORAGE', 'unbound-storage.sh'), ('RULES', 'unbound-rules.sh'), ('SHARES', 'unbound-shares.sh'), ('BACKUPS', 'unbound-backups.sh')]:
+    for marker, filename in [('PROCESS', 'unbound-process.sh'), ('PORTS', 'unbound-ports.sh'), ('STORAGE', 'unbound-storage.sh'), ('RULES', 'unbound-rules.sh'), ('SHARES', 'unbound-shares.sh'), ('BACKUPS', 'unbound-backups.sh')]:
         a = library.index('# SALKSD ' + marker + ' BEGIN')
         b = library.index('# SALKSD ' + marker + ' END', a) + len('# SALKSD ' + marker + ' END')
         library = library[:a] + (ROOT / 'lib' / filename).read_text(encoding='utf-8') + library[b:]

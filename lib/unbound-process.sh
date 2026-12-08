@@ -14,7 +14,7 @@ secure_process_count() {
 
 secure_launch_error() {
     local reason=$1 count=${2:-0} stamp directory="${FILE_PATH:-}/.salksd-data"
-    case "$reason" in process-limit|process-count|core-start|worker-start|share-watch|paused) ;; *) return 1 ;; esac
+    case "$reason" in process-limit|process-count|core-start|worker-start|share-watch|paused|port-register|port-restore) ;; *) return 1 ;; esac
     printf -v stamp '%(%s)T' -1
     # Builtins only: recording an exhausted-process failure must not fork.
     if [[ -d "$directory" && ! -L "$directory/launch-error.json" ]]; then

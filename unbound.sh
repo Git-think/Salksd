@@ -41,76 +41,7 @@ mkdir -p "$FILE_PATH" && chmod 777 "$WORKDIR" "$FILE_PATH" >/dev/null 2>&1
 command -v curl &>/dev/null && COMMAND="curl -so" || command -v wget &>/dev/null && COMMAND="wget -qO" || { red "Error: neither curl nor wget found, please install one of them." >&2; exit 1; }
 
 check_port () {
-port_list=$(devil port list)
-tcp_ports=$(echo "$port_list" | grep -c "tcp")
-udp_ports=$(echo "$port_list" | grep -c "udp")
-
-if [[ $tcp_ports -ne 1 || $udp_ports -ne 2 ]]; then
-    red "端口规则不符合要求，正在调整..."
-
-    if [[ $tcp_ports -gt 1 ]]; then
-        tcp_to_delete=$((tcp_ports - 1))
-        echo "$port_list" | awk '/tcp/ {print $1, $2}' | head -n $tcp_to_delete | while read port type; do
-            devil port del $type $port
-            green "已删除TCP端口: $port"
-        done
-    fi
-
-    if [[ $udp_ports -gt 2 ]]; then
-        udp_to_delete=$((udp_ports - 2))
-        echo "$port_list" | awk '/udp/ {print $1, $2}' | head -n $udp_to_delete | while read port type; do
-            devil port del $type $port
-            green "已删除UDP端口: $port"
-        done
-    fi
-
-    if [[ $tcp_ports -lt 1 ]]; then
-        while true; do
-            tcp_port=$(shuf -i 10000-65535 -n 1) 
-            result=$(devil port add tcp $tcp_port 2>&1)
-            if [[ $result == *"Ok"* ]]; then
-                green "已添加TCP端口: $tcp_port"
-                break
-            else
-                yellow "端口 $tcp_port 不可用，尝试其他端口..."
-            fi
-        done
-    fi
-
-    if [[ $udp_ports -lt 2 ]]; then
-        udp_ports_to_add=$((2 - udp_ports))
-        udp_ports_added=0
-        while [[ $udp_ports_added -lt $udp_ports_to_add ]]; do
-            udp_port=$(shuf -i 10000-65535 -n 1) 
-            result=$(devil port add udp $udp_port 2>&1)
-            if [[ $result == *"Ok"* ]]; then
-                green "已添加UDP端口: $udp_port"
-                if [[ $udp_ports_added -eq 0 ]]; then
-                    udp_port1=$udp_port
-                else
-                    udp_port2=$udp_port
-                fi
-                udp_ports_added=$((udp_ports_added + 1))
-            else
-                yellow "端口 $udp_port 不可用，尝试其他端口..."
-            fi
-        done
-    fi
-    green "端口已调整完成,将断开ssh连接,请重新连接shh重新执行脚本"
-    quick_command
-    devil binexec on >/dev/null 2>&1
-    kill -9 $(ps -o ppid= -p $$) >/dev/null 2>&1
-else
-    tcp_port=$(echo "$port_list" | awk '/tcp/ {print $1}')
-    udp_ports=$(echo "$port_list" | awk '/udp/ {print $1}')
-    udp_port1=$(echo "$udp_ports" | sed -n '1p')
-    udp_port2=$(echo "$udp_ports" | sed -n '2p')
-fi
-purple "reality使用的端口: $tcp_port"
-purple "tuic和hy2分别使用的UDP端口: $udp_port1 和 $udp_port2"
-export VLESS_PORT=$tcp_port
-export TUIC_PORT=$udp_port1
-export HY2_PORT=$udp_port2
+    secure_install_ports
 }
 
 check_website() {
@@ -166,10 +97,16 @@ read_variables() {
 
 }
 
-install_unbound() {
+install_unbound() (
 secure_process_guard 5 || return 1
 declare -A FILE_MAP
 secure_init && secure_backup || return 1
+mkdir "$SECURE_STATE/operation.lock" 2>/dev/null || { echo '已有服务操作在进行。' >&2; return 1; }
+SALKSD_OPERATION_HELD=1
+trap 'status=$?; secure_ports_restore || status=1
+    rmdir "$SECURE_STATE/operation.lock" 2>/dev/null || status=1
+    exit "$status"' EXIT
+trap 'exit 130' HUP INT TERM
 if [[ -s "$WORKDIR/keepalive.conf" ]]; then
     secure_load_keepalive "$WORKDIR/keepalive.conf" || return 1
     secure_restore_identity || return 1
@@ -184,16 +121,18 @@ reading "\n确定继续安装吗？(直接回车即确认安装)【y/n】: " cho
     [Yy]|"")
     	clear
         cd $WORKDIR
-        check_port
-        check_website
+        check_port || return 1
+        check_website || return 1
         read_variables
         download_unbound || return 1
-        get_links
+        [[ -n "$(secure_core_pids)" ]] || { secure_launch_error core-start; return 1; }
+        get_links || return 1
+        if [[ "$SALKSD_INSTALL_PORT_MODE" == keep ]]; then secure_ports_discard; else secure_ports_restore; fi
       ;;
     [Nn]) exit 0 ;;
     *) red "无效的选择,请输入y或n" && menu ;;
   esac
-}
+)
 
 
 reset_system() {
@@ -480,6 +419,8 @@ if [ -e "$(basename ${FILE_MAP[web]})" ]; then
     pgrep -x "$(basename ${FILE_MAP[web]})" > /dev/null && green "$(basename ${FILE_MAP[web]}) is running" || { red "$(basename ${FILE_MAP[web]}) is not running, restarting..."; secure_process_guard 5 || return 1; pkill -x "$(basename ${FILE_MAP[web]})" && nohup ./"$(basename ${FILE_MAP[web]})" run -c unbound.conf >/dev/null 2>&1 & sleep 2; purple "$(basename ${FILE_MAP[web]}) restarted"; }
     local started_core
     started_core=$(secure_core_pids | head -n 1)
+    [[ -n "$started_core" ]] || { secure_launch_error core-start; return 1; }
+    secure_ports_wait "$started_core" "$(secure_core_ports unbound.conf)" || { kill "$started_core" 2>/dev/null || :; return 1; }
     CONFIG_FILE=unbound.conf secure_share_lease "$started_core" || { kill "$started_core" 2>/dev/null || :; return 1; }
 fi
 

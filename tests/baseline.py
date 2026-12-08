@@ -8,9 +8,7 @@ BASE = '19229fbc64ec744a8f24d9d9b3ad2adef6f6f375'
 for file, start, end in [
     ('unbound.sh', 'reset_system() {', '\ndownload_unbound() {'),
     ('unbound.sh', 'add_ssl_cert() {', '\ngenerate_sub_link'),
-    ('unbound.sh', 'check_port () {', '\ncheck_website() {'),
     ('unbound_start.sh', 'check_ssl_cert() {', '\n# --- Ensure Required Ports'),
-    ('unbound_start.sh', 'ensure_required_ports() {', '\n# --- Main Loop ---'),
 ]:
     before = subprocess.check_output(['git','show',BASE+':'+file],cwd=ROOT).decode()
     after = (ROOT/file).read_text(encoding='utf-8')
@@ -31,4 +29,6 @@ for file in subprocess.check_output(['git','ls-tree','--name-only',BASE],cwd=ROO
     if file.endswith('.sh') and file not in ('unbound.sh','unbound_start.sh'):
         before = subprocess.check_output(['git','show',BASE+':'+file],cwd=ROOT)
         assert before.replace(b'\r\n',b'\n') == (ROOT/file).read_bytes().replace(b'\r\n',b'\n'), file
-print('PASS: baseline reset, platform ports, HTTPS certificate issuance/renewal, executable name and cleanup preserved')
+assert 'secure_install_ports' in main
+assert 'secure_ports_with "$required" restore secure_start_core_registered' in library
+print('PASS: baseline reset, HTTPS certificate issuance/renewal, executable name and cleanup preserved; authorized temporary port transactions enabled')

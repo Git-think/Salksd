@@ -219,7 +219,7 @@ function subscription_wake_status(string $directory): ?array {
         if (is_file($directory.'/rescue-paused')) { return ['status'=>'failed','reason'=>'paused','checked_at'=>time()]; }
         $value=json_decode((string)@file_get_contents($directory.'/wake.json'),true);
         $error=json_decode((string)@file_get_contents($directory.'/launch-error.json'),true);
-        if (is_array($error) && in_array($error['reason'] ?? '',['process-limit','process-count','core-start','worker-start','share-watch','paused'],true) &&
+        if (is_array($error) && in_array($error['reason'] ?? '',['process-limit','process-count','core-start','worker-start','share-watch','paused','port-register','port-restore'],true) &&
             is_int($error['checked_at'] ?? null) && ($error['checked_at']>=(int)($value['checked_at'] ?? 0) || ($value['status'] ?? '')==='failed')) {
             $error['checked_at']=max($error['checked_at'],(int)($value['checked_at'] ?? 0));return $error;
         }
@@ -288,6 +288,8 @@ function subscription_notices(?array $rulesStatus, ?array $wakeStatus=null): arr
         if ($reason==='process-limit') { $notices[]=['en'=>'Process slots low - startup blocked; SSH slots reserved','zh'=>'进程余量不足，已停止启动并预留 SSH 名额；请在面板检查或救机']; }
         elseif ($reason==='process-count') { $notices[]=['en'=>'Process count unavailable - startup blocked','zh'=>'无法确认本账号进程数，已停止启动以保留救机空间']; }
         elseif ($reason==='paused') { $notices[]=['en'=>'Service paused after rescue - resume in panel','zh'=>'救机后已暂停自动启动，请排查后在面板恢复']; }
+        elseif ($reason==='port-register') { $notices[]=['en'=>'Port registration failed - startup blocked','zh'=>'临时端口登记失败，核心未启动；请检查平台端口']; }
+        elseif ($reason==='port-restore') { $notices[]=['en'=>'Port restore pending - check panel','zh'=>'原端口登记尚未完全恢复，恢复记录已保留；请检查面板']; }
         else { $notices[]=['en'=>'Core recovery failed - check service','zh'=>'核心恢复失败，请检查服务及私有恢复记录']; }
     }
     return $notices;

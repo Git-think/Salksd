@@ -550,7 +550,7 @@ function renderRulesStatus(status) {
 }
 function renderCoreStatus(status) {
   const messages={failed:'核心恢复失败，请检查服务及私有恢复记录。',disabled:'订阅唤醒不可用，请检查网站 PHP 执行权限。',starting:'正在检查核心，停止时将自动恢复。',busy:'服务正在执行其他操作，稍后拉取订阅会再次检查。'};
-  const reasons={'process-limit':'进程余量不足，已阻止启动并预留 SSH 名额。','process-count':'无法统计进程，已阻止启动。',paused:'救机后自动启动已暂停；排查后可点击恢复自动运行。'};
+  const reasons={'process-limit':'进程余量不足，已阻止启动并预留 SSH 名额。','process-count':'无法统计进程，已阻止启动。','port-register':'临时端口登记失败，核心未启动。','port-restore':'原端口登记尚未完全恢复，恢复记录已保留。',paused:'救机后自动启动已暂停；排查后可点击恢复自动运行。'};
   const message=reasons[status?.reason] || messages[status?.status] || '';
   const box=document.getElementById('core-status');box.hidden=!message;box.textContent=message;
 }

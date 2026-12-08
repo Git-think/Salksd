@@ -1,3 +1,11 @@
+# 2026-12-08 unbound_m 构建与临时端口登记
+
+构建分支人工提交 b8cd8a7，默认分支调度入口 c0ccae6，作者/提交者为 Git-think。Actions 47995918201 全部成功，生成产物提交 aec9e9b 和清单提交 a9eea98；没有创建 Release。FreeBSD 14.3 VM 实测启动、删除运行文件、移除用户后重载、错误配置保留原状态、确认重载后删除配置、停止及同 secret 恢复均通过。未测试 Telegram 实际收发。
+
+手动触发默认分支入口 Actions 47996680185 成功，确认版本未变化时 select 成功、build 和 publish 跳过，没有重复构建。每日检查入口已在 main，人工命令结束后日常身份仍为 OnlineMo。
+
+固定三名额端口事务已通过本地模拟和原生命周期、订阅唤醒回归，详细项目见 TEMPORARY-PORTS.md。真实 PHP HTTP 面板/订阅回归、Shell/PHP 语法、基线行为检查、混淆产物解码一致性及 Actions 语法检查通过。新增端口事务还未在生产执行，不能把模拟登记或 FreeBSD VM 的 MTProxy 测试当作 Serv00 上删除登记后继续可达的证据。
+
 # 2026-12-07 进程保护与面板救机
 
 云端与部署：最终功能源码 `0bd0acd9d928a6e100fef9571724e8a5191f7696`，GitHub Actions `47757860241` 全部成功，混淆发布 `3be65cf662dd05d85a9641deeed5695dc69a8980`。unbound 分支仅两个脚本，云端产物与已测本地构建逐字节一致。提交和推送使用 Git-think，命令结束后默认 Git/GitHub 身份仍为 OnlineMo。

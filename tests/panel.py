@@ -444,6 +444,14 @@ require __DIR__ . '/secure-sub.php';
             (data/'wake.json').write_text(json.dumps({'status':'ok','checked_at':int(time.time())}))
             assert json.loads(request(feed,browser=False)[1])==payload
             print('PASS: valid GET wakes; unauthorized/browser/HEAD/expired requests do not; duplicate suppression, retries and bilingual notices')
+            for reason, english, chinese in [('port-register','Port registration failed','临时端口登记失败'),
+                                               ('port-restore','Port restore pending','原端口登记尚未完全恢复')]:
+                (data/'launch-error.json').write_text(json.dumps({'status':'failed','reason':reason,'checked_at':int(time.time())}))
+                failure=request(feed,browser=False)
+                assert failure[2]['X-Subscription-Core-Status']=='failed'
+                assert english in failure[1] and chinese in failure[1]
+            (data/'launch-error.json').unlink()
+            print('PASS: registration and restoration failures appear in bilingual subscription notices')
             (root/'process-count').write_text('19')
             (data/'wake.json').write_text(json.dumps({'status':'ok','checked_at':0}))
             before=launches.read_text()
