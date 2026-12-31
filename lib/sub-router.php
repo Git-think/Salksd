@@ -15,6 +15,9 @@ class PanelError extends RuntimeException {}
 function field(array $values, string $key): string {
     return isset($values[$key]) && is_string($values[$key]) ? $values[$key] : '';
 }
+function website_domain(string $domain): bool {
+    return strlen($domain)<=253 && preg_match('/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/D',$domain)===1;
+}
 function read_json(string $path): ?array {
     try { $value = json_decode(stored_decode((string)@file_get_contents($path)), true); }
     catch (Throwable $e) { return null; }
@@ -80,7 +83,7 @@ function redirect_panel(string $path, string $message): void {
 
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 $path = (string)parse_url((string)($_SERVER['REQUEST_URI'] ?? '/'), PHP_URL_PATH);
-if (!preg_match('~^/(?:manage/)?([a-f0-9]{64}|[A-Za-z0-9_-]{8})(?:/([cbsn]))?$~D', $path, $match)) { cover(); }
+if (!preg_match('~^/(?:manage/)?([A-Za-z0-9_-]{8,64})(?:/([cbsn]))?$~D', $path, $match)) { cover(); }
 if (!in_array(strtolower((string)($_SERVER['HTTPS'] ?? '')), ['on', '1'], true)) { cover(); }
 $directory = __DIR__ . '/.salksd-data';
 $bundle = read_json($directory . '/bundle.json');
@@ -247,7 +250,7 @@ if ($method === 'POST') {
             } finally { if (is_file($temp)) { @unlink($temp); } }
             redirect_panel($panelPath,'救机请求已交给现有保活；通常数秒后执行，完成后暂停自动启动。请稍后刷新查看。');
         }
-        if (!in_array($action, ['change-ports','share-create','share-renew','share-revoke','share-delete','share-prune','backup-refresh','backup-prune','backup-delete','backup-pin','rules-save'], true)) { stop_request(400); }
+        if (!in_array($action, ['change-ports','change-domain','default-domain','share-create','share-renew','share-restore','share-revoke','share-delete','share-prune','backup-refresh','backup-prune','backup-delete','backup-pin','rules-save'], true)) { stop_request(400); }
         $task = ['id'=>bin2hex(random_bytes(16)), 'action'=>$action, 'created_at'=>time()];
         if ($action === 'rules-save') {
             $mode=field($_POST,'rules-mode');
@@ -258,11 +261,18 @@ if ($method === 'POST') {
             } catch (Throwable $e) { throw new PanelError($e->getMessage(),422); }
             $task['rules']=['mode'=>$mode==='url'?'url':($mode==='default'?'default':'custom'),'ini'=>$ini];
             if ($mode==='url') { $task['rules']['url']=trim(field($_POST,'rules-url')); }
+        } elseif ($action === 'change-domain' || $action === 'default-domain') {
+            if (field($_POST,'confirmation')!=='MOVE') { stop_request(400,'请确认域名迁移和订阅地址变化。'); }
+            if ($action==='change-domain') {
+                $domain=strtolower(trim(field($_POST,'domain')));
+                if (!website_domain($domain)) { stop_request(400,'请输入完整域名，不含协议、路径、端口或通配符。'); }
+                $task['domain']=$domain;
+            }
         } elseif ($action === 'change-ports') {
             $protocol = field($_POST, 'protocol');
             if (!in_array($protocol, ['all', 'vless', 'tuic', 'hysteria2'], true)) { stop_request(400); }
             $task['protocol'] = $protocol;
-        } elseif ($action === 'share-create' || $action === 'share-renew') {
+        } elseif (in_array($action, ['share-create','share-renew','share-restore'], true)) {
             $minutes = field($_POST, 'minutes');
             $creating = $action === 'share-create';
             $label = $creating ? trim(field($_POST, 'label')) : '';
@@ -273,15 +283,27 @@ if ($method === 'POST') {
             $task['duration'] = (int)$minutes * 60;
             if ($creating) {
                 $task['label'] = $label;
+                $alias=trim(field($_POST,'alias'));
+                if ($alias!=='' && !preg_match('/^[A-Za-z0-9_-]{8,64}$/D',$alias)) { stop_request(400,'路径别名须为 8–64 个英文字母、数字、下划线或短横线。'); }
+                if ($alias!=='') {
+                    if (hash_equals($bundle['token_hash'] ?? '',hash('sha256',$alias)) ||
+                        in_array($alias,array_column($bundle['share_index'] ?? [],'token'),true)) { stop_request(409,'该路径已被使用，请选择其他别名。'); }
+                    $task['alias']=$alias;
+                }
             } else {
                 $id = field($_POST, 'share_id');
                 if (!preg_match('/^[0-9a-f]{32}$/D', $id)) { stop_request(400); }
+                $restore = $action === 'share-restore';
+                if ($restore && field($_POST, 'confirmation') !== 'RESTORE') { stop_request(400, '请确认重新授权原分享的所有持有人。'); }
                 foreach ($bundle['share_index'] ?? [] as $entry) {
                     if ($entry['id'] !== $id) { continue; }
-                    if ($entry['revoked_at'] === 0 && (string)$entry['expires_at'] === field($_POST, 'previous_expiry')) {
-                        $task['share_id'] = $id;
-                        $task['previous_expiry'] = $entry['expires_at'];
-                    }
+                    if ((string)$entry['expires_at'] !== field($_POST, 'previous_expiry')) { break; }
+                    if ($restore) {
+                        if ($entry['revoked_at'] <= 0 || (string)$entry['revoked_at'] !== field($_POST, 'previous_revoked_at')) { break; }
+                        $task['previous_revoked_at'] = $entry['revoked_at'];
+                    } elseif ($entry['revoked_at'] !== 0) { break; }
+                    $task['share_id'] = $id;
+                    $task['previous_expiry'] = $entry['expires_at'];
                     break;
                 }
                 if (!isset($task['share_id'])) { stop_request(409, '分享记录已变化，请刷新面板后重新选择可续期的分享。'); }
@@ -369,8 +391,13 @@ if ($state === 'success' && ($result['action'] ?? '') === 'backup-prune') { $mes
 if ($state === 'success' && ($result['action'] ?? '') === 'backup-delete') { $message = '所选备份已删除。'; }
 if ($state === 'success' && ($result['action'] ?? '') === 'backup-pin') { $message = '备份钉住状态已保存。'; }
 if ($state === 'success' && ($result['action'] ?? '') === 'backup-refresh') { $message = '备份清单已更新。'; }
+if ($state === 'success' && ($result['action'] ?? '') === 'share-restore') { $message = '分享已恢复并续期，原链接和已导入的节点已重新生效。'; }
 if ($state === 'success' && ($result['action'] ?? '') === 'share-renew') { $message = '分享已续期，原订阅地址和已导入节点可继续使用。'; }
 if ($state === 'success' && ($result['action'] ?? '') === 'rules-save') { $message = '规则模板已保存，请更新 c 格式订阅。'; }
+if ($state === 'success' && in_array($result['action'] ?? '', ['change-domain','default-domain'],true)) { $message = '网站及私有数据已迁移，请使用新域名的订阅和管理入口。'; }
+if ($state === 'failed' && in_array($result['action'] ?? '', ['change-domain','default-domain'],true)) {
+    $message = (string)((read_json($directory.'/website-status.json') ?? [])['error'] ?? '网站操作未完整完成，请检查当前站点与迁移记录。');
+}
 if (in_array($state, ['queued', 'running'], true) && time() - (int)($result['updated_at'] ?? 0) > 600) {
     $message = '等待超时，无法确认操作结果。请检查保活状态；系统不会自动重复执行。';
 }
@@ -379,19 +406,22 @@ $rules = $bundle['rules'] ?? ['mode'=>'default'];
 $rulesRevision = hash('sha256',json_encode($rules));
 $rulesStatus = acl_status($rules,$directory.'/rules-state.json');
 $wakeStatus = subscription_wake_status($directory);
+$website=(string)($bundle['website'] ?? '');
+if (!website_domain($website)) { $website=''; }
 if (field($_GET, 'view') === 'status') {
     if (!$access) { stop_request(401); }
     header('Content-Type: application/json; charset=utf-8');
     echo json_encode(['status'=>$state, 'message'=>$message, 'ports'=>$ports,'shares'=>$bundle['share_index'] ?? [],
         'backups'=>read_json($directory . '/backups.json'),'rules_revision'=>$rulesRevision,'rules_status'=>$rulesStatus,
-        'notices'=>subscription_notices($rulesStatus,$wakeStatus),'core_status'=>$wakeStatus,
+        'notices'=>subscription_notices($rulesStatus,$wakeStatus),'core_status'=>$wakeStatus,'website'=>$website,
         'rescue'=>read_json($directory.'/rescue-result.json')], JSON_UNESCAPED_UNICODE);
     exit;
 }
 $notice = (string)($_SESSION['notice'] ?? '');
 unset($_SESSION['notice']);
 $rulesMode = ($rules['mode'] ?? 'default')==='custom' ? 'paste' : ($rules['mode'] ?? 'default');
-$subscriptionBase = 'https://' . (string)($_SERVER['HTTP_HOST'] ?? $_SERVER['SERVER_NAME']) . '/' . $token;
+$subscriptionOrigin = 'https://' . ($website!=='' ? $website : (string)($_SERVER['HTTP_HOST'] ?? $_SERVER['SERVER_NAME']));
+$subscriptionBase = $subscriptionOrigin . '/' . $token;
 $csrf = $_SESSION['csrf'];
 session_write_close();
 header('Content-Type: text/html; charset=utf-8');
@@ -434,6 +464,17 @@ table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:9px;bord
 <form method="post"><input type="hidden" name="csrf" value="<?= h($csrf) ?>"><input type="hidden" name="action" value="change-ports">
 <input type="hidden" name="protocol" value="all"><button class="port-action" id="change-ports" <?= in_array($state, ['queued','running'], true) ? 'disabled' : '' ?>>更换全部端口</button></form>
 <small>单独更换只改变选中端口，其余端口保持不变。操作前自动备份，重启时连接会短暂中断。完成后请更新客户端订阅。</small></section>
+<section><h2>网站域名</h2>
+<p>当前入口：<a href="<?= h($subscriptionBase) ?>" rel="noreferrer"><?= h($subscriptionBase) ?></a></p>
+<p>请先将新域名解析到本服务器的网站 IP。验证 HTTPS 后迁移网站、证书私钥及备份目录，并撤掉旧网站。</p>
+<p>迁移完成后，仅替换原链接中的域名，保留路径。请先确认新网站已通过 HTTPS 验证，再使用新地址。</p>
+<form method="post"><input type="hidden" name="csrf" value="<?= h($csrf) ?>"><input type="hidden" name="action" value="change-domain">
+<label for="website-domain">新的网站域名</label><input id="website-domain" name="domain" maxlength="253" placeholder="example.com" required>
+<label><input type="checkbox" name="confirmation" value="MOVE" required>确认迁移，完成后手动更新客户端订阅域名</label>
+<button class="domain-action" <?= in_array($state, ['queued','running'], true) ? 'disabled' : '' ?>>验证并更换域名</button></form>
+<form method="post"><input type="hidden" name="csrf" value="<?= h($csrf) ?>"><input type="hidden" name="action" value="default-domain">
+<label><input type="checkbox" name="confirmation" value="MOVE" required>确认迁回本账号的默认网站域名</label><button class="domain-action">恢复默认域名</button></form>
+<small>会短暂重启核心。网站 HTTPS 证书单独申请；节点端口和认证不变。若节点证书仍包含旧网站域名，本次改为独立固定 SNI 并重新生成证书，客户端需更新订阅；后续迁移复用证书。</small></section>
 <section><h2>进程救机</h2>
 <p>清理后暂停自动启动，保留保活、可识别的 SSH 登录会话及 PHP 面板进程。全账号清理会中断 FRPC 等其他应用；不删除配置或备份。</p>
 <?php foreach (['service'=>'清理本服务','account'=>'清理本账号其他进程'] as $scope=>$label): ?>
@@ -454,18 +495,22 @@ table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:9px;bord
 <section><h2>限时分享</h2><p>分享使用独立账号。到期或撤销后，已导入的分享节点也会失效。创建、续期和撤销会重启核心，现有连接短暂中断；删除失效记录仅清理历史记录。</p>
 <form method="post"><input type="hidden" name="csrf" value="<?= h($csrf) ?>"><input type="hidden" name="action" value="share-create">
 <label for="share-label">分享名称</label><input id="share-label" name="label" maxlength="80" placeholder="例如：朋友的手机">
+<label for="share-alias">链接路径别名（可选）</label><input id="share-alias" name="alias" minlength="8" maxlength="64" pattern="[A-Za-z0-9_-]{8,64}" placeholder="例如：friends-phone-2026">
+<small>留空则随机生成；别名也用作访问凭据，请选较长且难猜的内容。已使用或作废的路径不可重复分配，续期保持原路径。</small>
 <label for="share-minutes">有效期（分钟）</label><input id="share-minutes" name="minutes" type="number" min="1" max="527040" value="1440" required>
 <small>1440 分钟为一天，10080 分钟为七天。</small><button class="share-action" <?= in_array($state, ['queued','running'], true) ? 'disabled' : '' ?>>生成分享订阅</button></form>
 <p id="share-count" class="muted"></p>
 <form method="post"><input type="hidden" name="csrf" value="<?= h($csrf) ?>"><input type="hidden" name="action" value="share-prune">
 <button id="prune-shares">清理全部已失效记录</button></form>
-<small>最多保留 128 条记录，删除已过期或已撤销记录可释放名额；旧分享地址保持失效。</small>
+<small>最多保留 128 条记录。过期或已撤销的分享可以恢复；删除或清理后，原地址永久作废。</small>
 <div id="shares"></div>
 <form id="share-renew-form" method="post" hidden>
 <input type="hidden" name="csrf" value="<?= h($csrf) ?>"><input type="hidden" name="action" value="share-renew"><input type="hidden" name="share_id"><input type="hidden" name="previous_expiry">
 <p id="renew-target"></p><label for="renew-minutes">延长时间（分钟）</label><input id="renew-minutes" type="number" name="minutes" min="1" max="527040" value="1440" required>
-<small>有效分享从原到期时间延长，已到期分享从办理时起算。续期会短暂重启核心。</small>
-<button class="share-action" type="submit">确认续期</button> <button type="button" id="renew-cancel">取消</button></form>
+<input type="hidden" name="previous_revoked_at" disabled>
+<small>有效分享从原到期时间延长。已到期或已撤销的分享从本次办理时重新计时。操作会短暂重启核心。</small>
+<div id="restore-warning" hidden><label><input type="checkbox" name="confirmation" value="RESTORE" required disabled>我确认让所有持有原链接或已导入节点的人重新获得访问权限。</label></div>
+<button id="renew-submit" class="share-action" type="submit">确认续期</button> <button type="button" id="renew-cancel">取消</button></form>
 <small>分享地址只响应支持的代理客户端；其他访问和过期地址显示公开宣传页。已分享过的自用账号不会因此撤销。</small></section>
 <section><h2>订阅格式与分流</h2>
 <p>直接复制完整地址到客户端。自动识别地址按客户端选择格式，其余地址固定格式。以下均为自用订阅。</p>
@@ -536,7 +581,7 @@ document.getElementById('rules-override-url').addEventListener('input', event =>
     const value=event.target.value.trim(), url=new URL(value);
     if(url.protocol!=='https:' || url.username || url.password) return;
     const encoded=btoa(String.fromCharCode(...new TextEncoder().encode(value))).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');
-    output.value=location.origin+<?= json_encode('/'.$token.'/c?a=') ?>+encoded;
+    output.value=<?= json_encode($subscriptionBase.'/c?a=') ?>+encoded;
   } catch (_) {}
 });
 let backupCatalog=null, backupBusy=false, backupSelection=new Set();
@@ -613,9 +658,17 @@ const renewalForm = document.getElementById('share-renew-form');
 document.getElementById('renew-cancel').addEventListener('click',()=>{ renewalForm.hidden=true; });
 function openRenewal(share) {
   renewalForm.reset();
+  const restore=share.revoked_at>0;
+  renewalForm.elements.namedItem('action').value=restore?'share-restore':'share-renew';
+  renewalForm.elements.previous_revoked_at.disabled=!restore;
+  renewalForm.elements.previous_revoked_at.value=share.revoked_at;
+  renewalForm.elements.confirmation.disabled=!restore;
+  renewalForm.elements.confirmation.checked=false;
+  document.getElementById('restore-warning').hidden=!restore;
+  document.getElementById('renew-submit').textContent=restore?'确认恢复并续期':'确认续期';
   renewalForm.elements.share_id.value=share.id;
   renewalForm.elements.previous_expiry.value=share.expires_at;
-  document.getElementById('renew-target').textContent='续期分享 · '+(share.label || '未命名分享');
+  document.getElementById('renew-target').textContent=(restore?'恢复并续期':'续期分享')+' · '+(share.label || '未命名分享');
   renewalForm.hidden=false;
   document.getElementById('renew-minutes').focus();
 }
@@ -625,7 +678,8 @@ function renderShares(shares, busy) {
   document.getElementById('share-count').textContent='已保留 '+shares.length+' / 128 条记录，其中 '+inactive+' 条已失效。';
   document.getElementById('prune-shares').disabled=busy || inactive===0;
   if (!renewalForm.hidden && !shares.some(share => share.id===renewalForm.elements.share_id.value &&
-      !share.revoked_at && String(share.expires_at)===renewalForm.elements.previous_expiry.value)) {
+      String(share.revoked_at)===renewalForm.elements.previous_revoked_at.value &&
+      String(share.expires_at)===renewalForm.elements.previous_expiry.value)) {
     renewalForm.hidden=true;
   }
   for (const share of shares) {
@@ -635,16 +689,14 @@ function renderShares(shares, busy) {
     const time=document.createElement('small'); time.textContent='到期：'+new Date(share.expires_at*1000).toLocaleString();
     item.append(label,time);
     if (!share.revoked_at && !expired) {
-      const input=document.createElement('input');input.readOnly=true;input.value=location.origin+'/'+share.token;input.setAttribute('aria-label','分享订阅地址');item.append(input);
+      const input=document.createElement('input');input.readOnly=true;input.value=<?= json_encode($subscriptionOrigin) ?>+'/'+share.token;input.setAttribute('aria-label','分享订阅地址');item.append(input);
     }
     const form=document.createElement('form');form.method='post';
     const action=share.revoked_at || expired ? 'share-delete' : 'share-revoke';
     for (const [name,value] of Object.entries({csrf,action,share_id:share.id})) {const field=document.createElement('input');field.type='hidden';field.name=name;field.value=value;form.append(field);}
     const button=document.createElement('button');button.className='share-action';button.disabled=busy;
-    if (!share.revoked_at) {
-      const renew=document.createElement('button');renew.type='button';renew.className='share-action';renew.disabled=busy;
-      renew.textContent='续期';renew.addEventListener('click',()=>openRenewal(share));form.append(renew,' ');
-    }
+    const renew=document.createElement('button');renew.type='button';renew.className='share-action';renew.disabled=busy;
+    renew.textContent=share.revoked_at?'恢复并续期':'续期';renew.addEventListener('click',()=>openRenewal(share));form.append(renew,' ');
     button.textContent=action==='share-delete' ? '删除记录' : '撤销分享';form.append(button);item.append(form);
     box.append(item);
   }
@@ -655,6 +707,7 @@ async function refreshStatus() {
     if (response.status === 401) { location.reload(); return; }
     if (!response.ok) { throw new Error('status'); }
     const data = await response.json();
+    if (data.website!==<?= json_encode($website) ?> && !['queued','running'].includes(data.status)) { location.reload(); return; }
     renderCoreStatus(data.core_status);
     renderRescue(data.rescue);
     if (!rulesDirty && data.rules_revision!==rulesRevision) { location.reload(); return; }
@@ -663,7 +716,7 @@ async function refreshStatus() {
     for (const protocol of ['vless','tuic','hysteria2']) {
       document.getElementById('port-' + protocol).textContent = data.ports[protocol] ?? '—';
     }
-    for (const button of document.querySelectorAll('.port-action, .share-action, .backup-action, .rules-action')) {
+    for (const button of document.querySelectorAll('.port-action, .share-action, .backup-action, .rules-action, .domain-action')) {
       button.disabled = ['queued','running'].includes(data.status);
     }
     renderShares(data.shares, ['queued','running'].includes(data.status));

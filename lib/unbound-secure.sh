@@ -20,14 +20,21 @@ source "$(dirname "${BASH_SOURCE[0]}")/unbound-shares.sh" || return 1
 # SALKSD BACKUPS BEGIN
 source "$(dirname "${BASH_SOURCE[0]}")/unbound-backups.sh" || return 1
 # SALKSD BACKUPS END
+# SALKSD WEB BEGIN
+source "$(dirname "${BASH_SOURCE[0]}")/unbound-web.sh" || return 1
+# SALKSD WEB END
+# SALKSD MIGRATE BEGIN
+source "$(dirname "${BASH_SOURCE[0]}")/unbound-migrate.sh" || return 1
+# SALKSD MIGRATE END
 
 secure_init() {
     WORKDIR=${WORKDIR:-${WORKDIR_PATH:-}}
     [[ -n "$WORKDIR" && "$WORKDIR" != / ]] || return 1
     FILE_PATH=${FILE_PATH:-$(dirname "$WORKDIR")/public_html}
-    SECURE_STATE=${SALKSD_STATE_DIR:-$HOME/.config/salksd/$(basename "$(dirname "$WORKDIR")")}
+    SECURE_STATE=${SALKSD_STATE_DIR:-$(secure_web_state_root)/$(basename "$(dirname "$WORKDIR")")}
     (umask 077; mkdir -p "$SECURE_STATE" "$SECURE_STATE/backups") || return 1
     chmod 700 "$SECURE_STATE" "$SECURE_STATE/backups" || return 1
+    secure_web_load
 }
 
 secure_backup() {
@@ -35,7 +42,7 @@ secure_backup() {
     SECURE_BACKUP="$SECURE_STATE/backups/$(date +%Y%m%d-%H%M%S)-$$-$(openssl rand -hex 3)"
     (umask 077; mkdir "$SECURE_BACKUP") || return 1
     local item
-    for item in cert.pem private.key server.json identity.json token legacy-token shares.json share-retired.json rules-settings.json backup-pins.json current published-fingerprint; do
+    for item in cert.pem private.key server.json identity.json token legacy-token shares.json share-retired.json rules-settings.json backup-pins.json current published-fingerprint website.json; do
         [[ -f "$SECURE_STATE/$item" ]] || continue
         case "$item" in
             private.key|server.json|token|legacy-token|shares.json|rules-settings.json) secure_store "$SECURE_STATE/$item" "$SECURE_BACKUP/$item" || return 1 ;;
@@ -50,6 +57,14 @@ secure_backup() {
         (set -o pipefail; tar -czf - -C "$(dirname "$WORKDIR")" "${paths[@]}" | secure_store_stream "$SECURE_BACKUP/site.tgz") || return 1
     fi
     devil port list > "$SECURE_BACKUP/ports.txt" 2>/dev/null || :
+    devil www list > "$SECURE_BACKUP/websites.txt" 2>/dev/null || :
+    devil ssl www list > "$SECURE_BACKUP/website-certificates.txt" 2>/dev/null || :
+    local locator
+    locator=$(secure_web_locator) || return 1
+    [[ ! -f "$locator" ]] || cp -p "$locator" "$SECURE_BACKUP/active-site" || return 1
+    local shortcut
+    shortcut=$(secure_web_shortcut) || return 1
+    [[ ! -f "$shortcut" ]] || secure_store "$shortcut" "$SECURE_BACKUP/launcher" || return 1
     for item in private.key server.json token legacy-token shares.json rules-settings.json; do
         [[ ! -f "$SECURE_BACKUP/$item" ]] || secure_seal "$SECURE_BACKUP/$item" || return 1
     done
@@ -58,6 +73,13 @@ secure_backup() {
 }
 
 secure_cert_valid() {
+    if secure_encoded "$1"; then
+        (local decoded
+         decoded=$(mktemp "$SECURE_STATE/.cert-check.XXXXXX") || exit 1
+         trap 'rm -f "$decoded"' EXIT
+         secure_read "$1" > "$decoded" && secure_cert_valid "$decoded" "$2" "$3")
+        return $?
+    fi
     local cert=$1 key=$2 name=$3 a b
     [[ -s "$cert" && -s "$key" ]] || return 1
     openssl x509 -in "$cert" -checkend 0 -noout >/dev/null 2>&1 || return 1
@@ -75,7 +97,7 @@ secure_tls_server_name() {
     [[ -z "${TLS_SERVER_NAME:-}" ]] || return 0
     local candidate
     if [[ -s "$SECURE_STATE/cert.pem" ]]; then
-        for candidate in www.bing.com "api.${USERNAME}.${CURRENT_DOMAIN}"; do
+        for candidate in node.internal www.bing.com "api.${USERNAME}.${CURRENT_DOMAIN}"; do
             if secure_cert_valid "$SECURE_STATE/cert.pem" "$SECURE_STATE/private.key" "$candidate"; then
                 TLS_SERVER_NAME=$candidate
                 return 0
@@ -371,8 +393,8 @@ secure_install_http() {
     secure_jq -nc --rawfile b "$SECURE_STATE/$generation/p07" --rawfile s "$SECURE_STATE/$generation/p08" \
       --rawfile c "$SECURE_STATE/$generation/p09" --arg hash "$token_hash" --argjson rules "$rules" --slurpfile shares "$SECURE_STATE/$generation/shares.json" \
       --slurpfile index "$SECURE_STATE/$generation/share-index.json" --slurpfile server "$SECURE_STATE/server.json" \
-      --arg shell "$shell_path" --arg worker "$WORKDIR/unbound_start.sh" \
-      '{token_hash:$hash,rules:$rules,wake:{command:[$shell,$worker,"--ensure-running"]},shares:$shares[0],share_index:$index[0],ports:($server[0].inbounds|map({key:.type,value:.listen_port})|from_entries),content:{p07:$b,p08:$s,p09:$c}}' | secure_store_stream "$bundle" || return 1
+      --arg shell "$shell_path" --arg worker "$WORKDIR/unbound_start.sh" --arg website "$WEBSITE_DOMAIN" \
+      '{token_hash:$hash,website:$website,rules:$rules,wake:{command:[$shell,$worker,"--ensure-running"]},shares:$shares[0],share_index:$index[0],ports:($server[0].inbounds|map({key:.type,value:.listen_port})|from_entries),content:{p07:$b,p08:$s,p09:$c}}' | secure_store_stream "$bundle" || return 1
     local handler="$SECURE_STATE/secure-sub.php.new" data_dir="$FILE_PATH/.salksd-data"
     {
       secure_php_runtime_source | sed '1d'
@@ -402,7 +424,7 @@ RewriteEngine On
 RewriteRule ^\.well-known/acme-challenge/ - [L]
 RewriteRule ^(?:index\.html|secure-sub\.php)$ - [L]
 RewriteRule ^manage/([0-9a-f]{64})/?$ secure-sub.php?token=$1&format=manage [L,QSA]
-RewriteRule ^([0-9a-f]{64}|[A-Za-z0-9_-]{8})(/[cbsn])?$ secure-sub.php [L,QSA]
+RewriteRule ^([A-Za-z0-9_-]{8,64})(/[cbsn])?$ secure-sub.php [L,QSA]
 RewriteRule ^.*$ secure-sub.php?format=cover [L]
 APACHE
     # Keep the original subscription URL and its authoritative rewrite below.
@@ -415,7 +437,7 @@ APACHE
 APACHE
     # Serv00's nginx replaces local Apache 403 error bodies. An external redirect
     # reaches the cover page while retaining deny rules and 700/600 permissions.
-    local cover_host="api.${USERNAME}.${CURRENT_DOMAIN}"
+    local cover_host="$WEBSITE_DOMAIN"
     [[ "$cover_host" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ ]] || return 1
     # Insert before the managed block end so subsequent updates replace these too.
     sed '/^# SALKSD SECURE END$/d' "$FILE_PATH/.htaccess.new" > "$FILE_PATH/.htaccess.rules" || return 1
@@ -435,7 +457,7 @@ APACHE
     mv "$FILE_PATH/.htaccess.new" "$FILE_PATH/.htaccess" || return 1
     # Platform-supported site option; retain the current open_basedir restrictions.
     # If the host refuses execution, HTTP reports it instead of claiming recovery.
-    if ! devil www options "$cover_host" php_exec on >/dev/null 2>&1; then
+    if ! devil www options "$SITE_DOMAIN" php_exec on >/dev/null 2>&1; then
         echo '网站未能开启 PHP 外部程序执行；订阅唤醒将报告限制，保活继续工作。' >&2
     fi
     # Summary failure must not stop a healthy proxy service; cleanup then stays unavailable.
@@ -502,12 +524,19 @@ secure_panel_poll() {
     if ! secure_jq -e '(if .action=="change-ports" then
           ((keys-["action","created_at","id","protocol"]|length)==0) and
           ((.protocol // "all") as $p | ["all","vless","tuic","hysteria2"]|index($p)!=null)
+        elif .action=="default-domain" then keys==["action","created_at","id"]
+        elif .action=="change-domain" then
+          keys==["action","created_at","domain","id"] and (.domain|type)=="string" and (.domain|length)<=253
         elif .action=="share-create" then
-          keys==["action","created_at","duration","id","label"] and
+          ((keys-["action","alias","created_at","duration","id","label"]|length)==0) and
+          ((.alias // "")|type)=="string" and ((.alias // "")|test("^([A-Za-z0-9_-]{8,64})?$")) and
           (.label|type)=="string" and (.label|length)<=80 and
           (.duration|type)=="number" and .duration>=60 and .duration<=31622400 and (.duration|floor)==.duration
-        elif .action=="share-renew" then
-          keys==["action","created_at","duration","id","previous_expiry","share_id"] and
+        elif .action=="share-renew" or .action=="share-restore" then
+          (if .action=="share-restore" then
+             keys==["action","created_at","duration","id","previous_expiry","previous_revoked_at","share_id"] and
+             (.previous_revoked_at|type)=="number" and .previous_revoked_at>0 and (.previous_revoked_at|floor)==.previous_revoked_at
+           else keys==["action","created_at","duration","id","previous_expiry","share_id"] end) and
           (.share_id|test("^[0-9a-f]{32}$")) and
           (.previous_expiry|type)=="number" and .previous_expiry>=0 and (.previous_expiry|floor)==.previous_expiry and
           (.duration|type)=="number" and .duration>=60 and .duration<=31622400 and
@@ -561,9 +590,17 @@ secure_panel_poll() {
     else
         status=failed
     fi
+    if [[ "$action" == change-domain || "$action" == default-domain ]]; then
+        local previous_work=$WORKDIR
+        secure_web_installer_paths && cd "$WORKDIR" || return 1
+        data_dir="$FILE_PATH/.salksd-data"
+    fi
     secure_panel_result "$status" "$id" "$action" || return 1
     rm -f "$data_dir/running.json"
     load_config
+    if [[ -n "${previous_work:-}" && "$previous_work" != "$WORKDIR" ]]; then
+        exec bash "$WORKDIR/unbound_start.sh"
+    fi
 }
 
 secure_panel_wait() {
@@ -581,7 +618,7 @@ secure_panel_wait() {
 
 secure_show_links() {
     secure_tokens || return 1
-    printf '\n64 位自用订阅与管理入口（请勿分享）：\nhttps://api.%s.%s/%s\n' "$USERNAME" "$CURRENT_DOMAIN" "$SECURE_TOKEN"
+    printf '\n64 位自用订阅与管理入口（请勿分享）：\nhttps://%s/%s\n' "$WEBSITE_DOMAIN" "$SECURE_TOKEN"
     printf '分享订阅请在管理面板生成，使用独立账号并设置到期时间。\n'
 }
 
@@ -800,7 +837,8 @@ secure_operation() (
     # Invoked by the worker with --restart / --change-ports; no installer/reset path.
     umask 077
     local action=$1 protocol=${2:-all} request=${3:-} worker_stopped=0 renew_phase='' renew_bundle=''
-    local temp operation_status
+    local temp operation_status renewal=0
+    case "$action" in --share-renew|--share-restore) renewal=1 ;; esac
     local -a renew_temporaries=()
     case "$protocol" in all|vless|tuic|hysteria2) ;; *) exit 1 ;; esac
     secure_init || exit 1
@@ -813,7 +851,7 @@ secure_operation() (
         if (( operation_status != 0 )) && [[ -n "$renew_phase" ]]; then
             secure_rollback_renewal "$renew_phase" "$renew_bundle" "${renew_temporaries[@]}" || echo "续期恢复失败，请检查操作前备份。" >&2
         fi
-        if [[ "$action" == --share-renew ]]; then
+        if (( renewal )); then
             rm -f -- "$SECURE_STATE/operation.lock/ledger"
             if [[ -n "$renew_bundle" ]]; then rm -f -- "$renew_bundle"; fi
         fi
@@ -823,6 +861,16 @@ secure_operation() (
         if [[ "${worker_stopped:-0}" == 1 ]]; then secure_start_worker || :; fi
         exit "$operation_status"' EXIT
     load_config || exit 1
+    if [[ "$action" == --change-domain || "$action" == --default-domain ]]; then
+        local domain
+        if [[ "$action" == --default-domain ]]; then domain=$(secure_web_default)
+        else domain=$(secure_jq -r '.domain' "$request") || exit 1; fi
+        secure_web_valid "$domain" || exit 1
+        secure_process_guard 5 && secure_backup && secure_tokens || exit 1
+        set -o pipefail
+        secure_web_change "$domain"
+        exit $?
+    fi
     case "$action" in --backup-*|--rules-save|--share-delete|--share-prune) ;;
         *) [[ ! -f "$FILE_PATH/.salksd-data/rescue-paused" ]] || { secure_launch_error paused; exit 1; } ;;
     esac
@@ -842,6 +890,9 @@ secure_operation() (
         secure_backups_refresh
         exit $?
     fi
+    if [[ -f "$SECURE_STATE/website-retire.json" && ( "$action" == --backup-prune || "$action" == --backup-delete ) ]]; then
+        echo '请先完成网站迁移，再清理备份。' >&2; exit 1
+    fi
     if [[ "$action" == --backup-prune ]]; then
         # Removing old backups must not create another full backup or restart the core.
         secure_backups_prune "$request"
@@ -859,7 +910,7 @@ secure_operation() (
         --share-delete|--share-prune)
             secure_share_remove "$action" "$request" && secure_publish
             exit $? ;;
-        --share-renew)
+        --share-renew|--share-restore)
             # The archive is permanent. Keep short-lived encoded copies on each target
             # filesystem so rollback can use rename even if a later write fills the disk.
             cp -p "$SECURE_BACKUP/shares.json" "$SECURE_STATE/operation.lock/ledger" || exit 1
@@ -900,7 +951,7 @@ secure_operation() (
     secure_store "$CONFIG_FILE" "$SECURE_BACKUP/recovered-server.json" || exit 1
     cp "$SECURE_STATE/cert.pem" "$SECURE_BACKUP/recovered-cert.pem" || exit 1
     cp "$SECURE_STATE/private.key" "$SECURE_BACKUP/recovered-private.key" || exit 1
-    if [[ "$action" == --share-renew ]]; then renew_phase=core; fi
+    if (( renewal )); then renew_phase=core; fi
     secure_stop_managed || exit 1
     if [[ "$action" == --change-ports ]] && ! secure_replace_ports "$protocol"; then
         if secure_recover_operation "$action"; then
@@ -911,7 +962,7 @@ secure_operation() (
         exit 1
     fi
     if ! secure_start_core; then
-        [[ "$action" != --share-renew ]] || exit 1
+        (( renewal == 0 )) || exit 1
         if secure_recover_operation "$action"; then
             echo '新配置启动失败，已恢复原配置和服务。' >&2
         else
@@ -920,7 +971,7 @@ secure_operation() (
         exit 1
     fi
     if ! secure_capture_config "$CONFIG_FILE" || ! secure_write_keepalive || ! secure_publish || ! secure_refresh_legacy; then
-        [[ "$action" != --share-renew ]] || exit 1
+        (( renewal == 0 )) || exit 1
         if secure_recover_operation "$action"; then
             echo '订阅发布失败，已恢复原配置、端口和服务。' >&2
         else
@@ -928,7 +979,7 @@ secure_operation() (
         fi
         exit 1
     fi
-    if [[ "$action" == --share-renew ]]; then
+    if (( renewal )); then
         # A short grant may have elapsed while the core or subscription was being prepared.
         secure_renewal_published "$request" || exit 1
     fi

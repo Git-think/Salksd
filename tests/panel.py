@@ -207,7 +207,9 @@ require __DIR__ . '/secure-sub.php';
             assert list((data / 'panel-backups').glob('*.json'))
             assert '登录管理面板' in page(main, client='two')[1]
             locked_csrf,_,_=page(main,client='two')
-            assert request(main,{'action':'share-renew','csrf':locked_csrf},client='two')[0]==401
+            for action in ['share-renew','share-restore']:
+                assert request(main,{'action':action,'csrf':locked_csrf},client='two')[0]==401
+            assert request(main,{'action':'change-domain','domain':'new.example.test','csrf':locked_csrf},client='two')[0]==401
             assert request(share)[:2] == (200, cover)
             assert json.loads(request(feed, browser=False, client='two')[1]) == payload
             two_csrf, _, _ = page(main, client='two')
@@ -236,6 +238,32 @@ require __DIR__ . '/secure-sub.php';
                                  'current_password': password}, client='two')[0] == 303
             assert '更换全部端口' in page(main, client='new')[1]
             csrf, _, _ = page(main, client='new')
+            for domain in ('https://new.test','new.test:443','new.test/a','x.test;id','*.test','a..test','-a.test','a-.test','localhost','127.0.0.1','a'*64+'.test'):
+                assert request(main,{'action':'change-domain','confirmation':'MOVE','csrf':csrf,'domain':domain},client='new')[0]==400
+                assert not (data/'request.json').exists()
+            assert request(main,{'action':'change-domain','confirmation':'MOVE','csrf':'wrong','domain':'new.example.test'},client='new')[0]==403
+            assert request(main,{'action':'change-domain','confirmation':'MOVE','csrf':csrf,'domain':' New.Example.Test '},client='new')[0]==303
+            queued=json.loads(stored_read(data/'request.json'))
+            assert queued['domain']=='new.example.test' and set(queued)=={'id','action','created_at','domain'}
+            (data/'request.json').unlink()
+            assert 'https://new.example.test/'+token not in page(main,client='new')[1]
+            bundle['website']='new.example.test';stored_write(data/'bundle.json',json.dumps(bundle))
+            csrf,html,_=page(main,client='new')
+            for suffix in ('','c','b','s','n'):
+                assert f'value="https://new.example.test/{token}'+('/'+suffix if suffix else '')+'"' in html
+            assert json.loads(request(dict(main,view='status'),client='new')[1])['website']=='new.example.test'
+            del bundle['website'];stored_write(data/'bundle.json',json.dumps(bundle))
+            assert request(main,{'action':'default-domain','csrf':csrf},client='new')[0]==400
+            assert request(main,{'action':'default-domain','confirmation':'MOVE','csrf':csrf},client='new')[0]==303
+            assert set(json.loads(stored_read(data/'request.json')))=={'action','id','created_at'}
+            (data/'request.json').unlink();csrf,_,_=page(main,client='new')
+            for alias in ('short','has/slash','a'*65,'ab.cd_12','ab cd123'):
+                assert request(main,{'action':'share-create','csrf':csrf,'minutes':'2','label':'x','alias':alias},client='new')[0]==400
+            for alias in (token,share_token):
+                assert request(main,{'action':'share-create','csrf':csrf,'minutes':'2','label':'x','alias':alias},client='new')[0]==409
+            assert request(main,{'action':'share-create','csrf':csrf,'minutes':'2','label':'x','alias':'friend-phone-2026'},client='new')[0]==303
+            assert json.loads(stored_read(data/'request.json'))['alias']=='friend-phone-2026'
+            (data/'request.json').unlink();csrf,_,_=page(main,client='new')
             for minutes in ('', '0', '-1', '+1', '1.5', '1e2', ' 2', '2\n', '２', '527041'):
                 status, text, _ = request(main, {'action':'share-create','csrf':csrf,'minutes':minutes,'label':'x'},client='new')
                 assert status == 400, ('invalid duration', repr(minutes), status, text)
@@ -258,7 +286,21 @@ require __DIR__ . '/secure-sub.php';
                 assert request(main,form,client='new')[0]==status and not (data/'request.json').exists()
             row['revoked_at']=int(time.time());stored_write(data/'bundle.json',json.dumps(bundle))
             assert request(main,renewal,client='new')[0]==409 and not (data/'request.json').exists()
+            restore=dict(renewal,action='share-restore',previous_revoked_at=str(row['revoked_at']),confirmation='RESTORE')
+            for form,status in [(dict(restore,confirmation=''),400),(dict(restore,minutes='0'),400),
+                                (dict(restore,previous_revoked_at='1'),409),(dict(restore,previous_expiry='1'),409),
+                                (dict(restore,share_id='f'*32),409),(dict(restore,csrf='expired'),403)]:
+                assert request(main,form,client='new')[0]==status and not (data/'request.json').exists()
+            assert request(share,restore,browser=False)[:2]==(200,cover) and not (data/'request.json').exists()
+            assert request(main,restore,client='new')[0]==303
+            queued=json.loads(stored_read(data/'request.json'))
+            assert queued['action']=='share-restore' and queued['previous_revoked_at']==row['revoked_at']
+            assert queued['duration']==5400 and queued['previous_expiry']==row['expires_at'] and queued['share_id']==share_id
+            assert set(queued)=={'action','created_at','duration','id','previous_expiry','previous_revoked_at','share_id'}
+            (data/'request.json').unlink();csrf,_,_=page(main,client='new')
             row['revoked_at']=0;stored_write(data/'bundle.json',json.dumps(bundle))
+            assert request(main,dict(restore,csrf=csrf),client='new')[0]==409 and not (data/'request.json').exists()
+            renewal['csrf']=csrf
             assert request(main,renewal,client='new')[0]==303
             queued=json.loads(stored_read(data/'request.json'))
             assert queued['action']=='share-renew' and queued['previous_expiry']==row['expires_at'] and queued['duration']==5400

@@ -4,7 +4,8 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 source "$ROOT/lib/unbound-secure.sh"
 TEST_ROOT=${SALKSD_TEST_ROOT:-$(mktemp -d)}
-export MSYS_NO_PATHCONV=1
+# Only OpenSSL's subject is not a path. Keep Git Bash file conversion enabled.
+export MSYS2_ARG_CONV_EXCL='/CN='
 WORKDIR="$TEST_ROOT/site/logs"
 FILE_PATH="$TEST_ROOT/site/public_html"
 SALKSD_STATE_DIR="$TEST_ROOT/state"

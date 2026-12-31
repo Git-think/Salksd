@@ -12,9 +12,10 @@ secure_init
 secure_panel_init
 data="$FILE_PATH/.salksd-data"
 load_config() { :; }
+secure_web_installer_paths() { :; } # A mocked move never leaves this fixture.
 secure_operation() {
     [[ "$SALKSD_PANEL_IN_WORKER" == 1 ]]
-    case "$1" in --change-ports|--share-create|--share-renew|--share-revoke|--share-delete|--share-prune|--backup-refresh|--backup-prune|--backup-delete|--backup-pin|--rules-save) ;; *) return 1 ;; esac
+    case "$1" in --change-ports|--change-domain|--default-domain|--share-create|--share-renew|--share-restore|--share-revoke|--share-delete|--share-prune|--backup-refresh|--backup-prune|--backup-delete|--backup-pin|--rules-save) ;; *) return 1 ;; esac
     printf '%s\n' "${2:-all}" >> "$TEST_ROOT/operations"
     [[ "${FAIL_OPERATION:-0}" == 0 ]]
 }
@@ -59,6 +60,15 @@ for bad in '.duration=61' '.duration=31622460' 'del(.previous_expiry)' '.overrid
     secure_jq -n --argjson now "$(date +%s)" "$renew_task | $bad" > "$data/request.json"
     if secure_panel_poll; then echo 'ERROR: accepted malformed renewal'; exit 1; fi
 done
+restore_task="$renew_task"' | .action="share-restore" | .previous_revoked_at=$now'
+secure_jq -n --argjson now "$(date +%s)" "$restore_task" > "$data/request.json"
+secure_panel_poll
+secure_jq -e '.status=="success" and .action=="share-restore"' "$data/result.json" >/dev/null
+for bad in '.duration=61' '.previous_revoked_at=0' '.previous_revoked_at=1.5' 'del(.previous_revoked_at)' '.action="share-renew"' '.extra=1'; do
+    secure_jq -n --argjson now "$(date +%s)" "$restore_task | $bad" > "$data/request.json"
+    if secure_panel_poll; then echo 'ERROR: accepted malformed restoration'; exit 1; fi
+done
+echo 'PASS: restore is distinct from renewal, strict queue schema'
 for action in share-delete share-prune; do
     secure_jq -n --arg action "$action" --argjson now "$(date +%s)" \
       '{action:$action,id:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",created_at:$now} +
@@ -109,3 +119,10 @@ for ids in '[]' '["../elsewhere"]' '["20260101-000000-123-abcdef","20260101-0000
     if secure_panel_poll; then echo 'ERROR: invalid selection accepted'; exit 1; fi
 done
 echo 'PASS: selected deletion and persistent pin tasks use exact field validation'
+secure_jq -n --argjson now "$(date +%s)" '{action:"change-domain",id:("a"*32),created_at:$now,domain:"new.example.test"}' > "$data/request.json"
+secure_seal "$data/request.json"
+secure_panel_poll
+secure_jq -e '.status=="success" and .action=="change-domain"' "$data/result.json" >/dev/null
+secure_jq -n --argjson now "$(date +%s)" '{action:"change-domain",id:("a"*32),created_at:$now,domain:"new.example.test",path:"/tmp"}' > "$data/request.json"
+if secure_panel_poll; then echo 'ERROR: unlisted website fields accepted'; exit 1; fi
+echo 'PASS: website tasks use fixed fields and do not accept filesystem paths'

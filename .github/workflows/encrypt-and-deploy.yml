@@ -32,10 +32,13 @@ jobs:
           bash tests/security.sh
           bash tests/lifecycle.sh
           bash tests/ports.sh
+          bash tests/websites.sh
+          bash tests/site-log-link.sh
           bash tests/wake.sh
           bash tests/processes.sh
           bash tests/panel-worker.sh
           bash tests/shares.sh
+          bash tests/share-alias.sh
           bash tests/backups.sh
           bash tests/storage.sh
           php -l lib/sub-router.php

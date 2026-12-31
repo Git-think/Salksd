@@ -90,7 +90,7 @@ secure_publish
 secure_jq -e '.shares|length==0' "$FILE_PATH/.salksd-data/bundle.json" >/dev/null
 cmp <(secure_jq -S '[.inbounds[].users[0]]' "$SECURE_STATE/owner-before.json") <(secure_jq -S '[.inbounds[].users[0]]' "$SECURE_STATE/server.json")
 echo 'PASS: expiry and revocation remove all three protocol accounts; owner retained'
-# A naturally expired record can be renewed, a revoked or retired one cannot.
+# Ordinary renewal must never undo a revocation.
 secure_jq '.[1] | {share_id:.id,previous_expiry:.expires_at,duration:600}' "$SECURE_STATE/shares.json" > "$renew"
 if secure_share_edit --share-renew "$renew" 2>/dev/null; then exit 1; fi
 secure_jq '.[0] | {share_id:.id,previous_expiry:.expires_at,duration:600}' "$SECURE_STATE/shares.json" > "$renew"
@@ -105,6 +105,28 @@ secure_publish
 secure_jq -e --slurpfile before "$SECURE_STATE/share-active-bundle.json" --slurpfile ledger "$SECURE_STATE/shares.json" '
   (.shares|keys) as [$key] | (.shares|length)==1 and .shares[$key].content==$before[0].shares[$key].content and
   .shares[$key].expires_at==$ledger[0][0].expires_at and .share_index[0].expires_at==.shares[$key].expires_at' "$FILE_PATH/.salksd-data/bundle.json" >/dev/null
+# Explicitly restore only the second share. Its original deadline was in the future.
+restore="$SECURE_STATE/restore-request.json"
+secure_jq '.[1] | {share_id:.id,previous_expiry:.expires_at,previous_revoked_at:.revoked_at,duration:600}' "$SECURE_STATE/shares.json" > "$restore"
+cp "$SECURE_STATE/shares.json" "$SECURE_STATE/before-restore.json"
+for bad in 'del(.previous_revoked_at)' '.previous_revoked_at+=1' '.previous_expiry+=1' '.duration=1'; do
+    secure_jq "$bad" "$restore" > "$SECURE_STATE/invalid.json"
+    if secure_share_edit --share-restore "$SECURE_STATE/invalid.json" 2>/dev/null; then exit 1; fi
+done
+cmp "$SECURE_STATE/shares.json" "$SECURE_STATE/before-restore.json"
+started=$(date +%s)
+secure_share_edit --share-restore "$restore"
+if secure_share_edit --share-restore "$restore" 2>/dev/null; then exit 1; fi
+secure_jq -e --argjson lo "$started" --argjson hi "$(date +%s)" --slurpfile before "$SECURE_STATE/before-restore.json" '
+  .[1].expires_at>=($lo+600) and .[1].expires_at<=($hi+600) and .[1].revoked_at==0 and
+  (del(.[1].expires_at)==($before[0]|.[1].revoked_at=0|del(.[1].expires_at)))' "$SECURE_STATE/shares.json" >/dev/null
+secure_shares_apply "$SECURE_STATE/server.json"
+cp "$SECURE_STATE/server.json" "$SECURE_STATE/share-restored-server.json"
+secure_jq -e --slurpfile before "$SECURE_STATE/share-active-server.json" '.inbounds==$before[0].inbounds' "$SECURE_STATE/server.json" >/dev/null
+secure_publish
+secure_jq -e --slurpfile before "$SECURE_STATE/share-active-bundle.json" '
+  (.shares|map_values(.content))==($before[0].shares|map_values(.content))' "$FILE_PATH/.salksd-data/bundle.json" >/dev/null
+echo 'PASS: explicit restoration preserves all three credentials, both addresses and peer access; stale and replay rejected'
 # Resume the expiry/deletion scenarios with the same credentials and an elapsed deadline.
 cp "$SECURE_STATE/before-reactivation.json" "$SECURE_STATE/shares.json"
 secure_shares_apply "$SECURE_STATE/server.json"
@@ -124,6 +146,7 @@ cmp <(secure_read "$SECURE_STATE/active-share.json") <(secure_read "$SECURE_STAT
 cmp "$SECURE_STATE/before-removal.json" "$SECURE_STATE/server.json"
 [[ $(secure_jq length "$SECURE_STATE/share-retired.json") -eq 2 ]]
 if secure_share_token_available "$retired_token"; then exit 1; fi
+if secure_share_edit --share-restore "$restore" 2>/dev/null; then exit 1; fi
 if secure_share_edit --share-renew "$renew" 2>/dev/null; then exit 1; fi
 secure_publish
 secure_jq -e '.share_index|length==1' "$FILE_PATH/.salksd-data/bundle.json" >/dev/null

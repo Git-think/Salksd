@@ -13,7 +13,7 @@
 * `devil ssl www add ... le le` 和保活的 `check_ssl_cert()`：用于 **HTTPS 订阅网站**，原申请、续期函数保留。
 * TUIC/HY2 的 `cert.pem`、`private.key`：仍由 OpenSSL 生成 P-256 自签名证书，3650 天，有与 SNI 一致的 DNS SAN；不向 ACME 申请代理协议证书。
 
-服务器持久化目录为 `~/.config/salksd/api.<用户名>.<域名>/`，目录权限 700、秘密文件 600。保存证书、私钥、服务器配置、订阅令牌和恢复元数据。这里的服务器配置包含认证信息，**不得公开或当成客户端配置导入**。
+服务器持久化目录为 `~/.config/salksd/<当前网站域名>/`（由 `~/.config/salksd/active-site` 定位），目录权限 700、秘密文件 600。保存证书、私钥、服务器配置、订阅令牌和恢复元数据。这里的服务器配置包含认证信息，**不得公开或当成客户端配置导入**。
 
 Serv00 PHP 的 `open_basedir` 不允许读取上述私有目录，前端又要求入口 PHP 可读。因此发布副本分开存放：`public_html/secure-sub.php`（644）只含路由/鉴权代码，无任何节点凭据；`public_html/.salksd-data/`（700）中的 `bundle.json`（600）只含客户端订阅内容、token 摘要和供已认证面板使用的分享索引，由同账户 PHP-FPM 读取，目录内 `.htaccess` 另行拒绝所有 HTTP 访问。服务器私钥始终不进入网站目录。发布数据和代码都在私有目录生成并检查，再原子替换，避免临时源码泄露。
 
@@ -23,19 +23,21 @@ Serv00 PHP 的 `open_basedir` 不允许读取上述私有目录，前端又要�
 
 旧版证书没有 SAN，而且其分享链接 SNI 是 `www.bing.com`，与 CN 不一致，无法直接用于现代客户端的名称验证。新安装/首次旧版迁移保留原代理 SNI `www.bing.com`，签发同名 SAN 的自签名证书；网站 HTTPS 仍使用站点域名。迁移前先备份，若磁盘上仍有私钥则尽量复用。指定旧版会删除运行证书，因此部分机器无法恢复旧证书；这种情况只能建立新的持久化身份。原来跳过验证的客户端继续可用，采用安全订阅的客户端应更新订阅。不能保证手工固定旧证书的客户端无需更新。
 
-这台测试服务器此前已发布站点域名 SAN 的持久证书，当前升级保留该证书及安全节点的现有 SNI，避免破坏已固定的身份。兼容节点恢复原 `www.bing.com` SNI；无需换证书。已有 `TLS_SERVER_NAME` 会继续使用，缺失时只从现有有效证书选择原 SNI 或既有站点名，不静默覆盖证书。
+普通重启及更新订阅沿用当前有效的证书和 SNI。仅当显式迁移网站、且节点证书仍包含旧域名时，复用私钥重签为 `node.internal` 并重新发布 PEM 和证书指纹。此时须刷新客户端订阅。兼容节点仍使用原 `www.bing.com` SNI。
 
 ## 订阅地址
 
-按用户最后确认，唯一默认自用订阅地址改为 `https://api.<用户名>.<域名>/<64位TOKEN>`，菜单 2 显示地址与二维码，浏览器访问同一地址进入管理面板。复用已经生成的 64 位密钥，不重新随机轮换。不增加 `/sub/` 前缀；原 8 位自用入口停止下发自用节点，返回宣传页。各客户端填写同一个地址，由 User-Agent 选择格式：
+自用订阅地址为 `https://<当前网站域名>/<64位TOKEN>`（默认网站为 `api.<用户名>.<域名>`），菜单 2 显示地址与二维码，浏览器访问同一地址进入管理面板。复用已经生成的 64 位密钥，不重新随机轮换。不增加 `/sub/` 前缀；原 8 位自用入口停止下发自用节点，返回宣传页。各客户端填写同一个地址，由 User-Agent 选择格式：
 
 | 客户端 | 返回内容 |
 |---|---|
-| v2rayN、其他普通 URI 客户端 | 整体 Base64 的五行 URI：VLESS、跳过验证的 TUIC/HY2 标准链接，以及两条携带 PEM 的 v2rayN 原生链接 |
+| v2rayN | 整体 Base64 的五行 URI：VLESS、跳过验证的 TUIC/HY2 标准链接，以及两条携带 PEM 的 v2rayN 原生链接 |
 | NekoBox/Nekoray、sing-box 系列、Karing | 原生 sing-box outbound JSON，五个节点，安全节点内嵌 PEM |
 | FlClash/Mihomo/Clash 系列 | 原生 Mihomo YAML（JSON 表示），五个节点，安全节点固定完整证书 SHA-256 |
 
-五节点组合为：VLESS 一条、TUIC 安全版和旧版兼容版各一条、HY2 安全版和旧版兼容版各一条。兼容版名称包含“不验证证书”，这是用户追加要求，安全版保持验证。每份订阅在内部生成时先单独检查安全节点，再合并兼容节点，防止错误地把所有节点都设成跳过验证。
+面板提供完整的固定格式地址：`https://<当前网站域名>/<密钥>/b` 为 Base64，`/n` 和 `/s` 为原生出站 JSON，`/c` 为 Mihomo。v2rayNG 等仅能处理标准 URI 的兼容客户端会收到过滤后的子集，不承诺五条均可导入。
+
+五节点组合为：VLESS 一条、TUIC 安全版和旧版兼容版各一条、HY2 安全版和旧版兼容版各一条。兼容版名称带 `[SkipVerify]`，表示跳过证书验证。安全版不加后缀。每份订阅在内部生成时先单独检查安全节点，再合并兼容节点，防止错误地把所有节点都设成跳过验证。
 
 旧 v2rayN 或其他不认识 `v2rayn://` 的普通 URI 客户端可能只导入三个标准节点；不能声称它们能显示或使用带 PEM 的两个节点。NekoBox 1.4.2 用原生 JSON：它将整体 Base64 解码后只尝试 URI，不会再次解析 JSON，不能直接把 JSON 整体 Base64 后宣称兼容。用户已确认保留原脚本的格式差异：普通订阅 Base64，Clash/sing-box 原生 YAML/JSON。
 
@@ -66,9 +68,13 @@ Mihomo 配置需要支持 TUIC 的内核，不代表旧 Clash 内核支持 TUIC�
 
 ## 限时分享和访问伪装
 
-面板填写名称和有效分钟数（1–527040 分钟，默认一天），点击“生成分享订阅”。保活先备份，再为分享生成独立 VLESS UUID、TUIC UUID/密码和 HY2 密码，更新服务并发布一个 8 字符地址。每份分享仍按客户端格式提供五节点；兼容节点与安全节点共享本份分享账号，不共享自用账号。可提前撤销。已过期或已撤销记录显示“删除记录”，也可点击“清理全部已失效记录”；有效分享须先撤销。最多保留 128 条可见记录，删除历史记录后即可释放名额。清理仅更新记录和页面，不重启核心；若服务端尚未移除该账号，会拒绝删除并等待既有撤销流程完成。随机数或账号校验失败时，不替换原账号文件。
+面板填写名称和有效分钟数（1–527040 分钟，默认一天），点击“生成分享订阅”。保活先备份，再为分享生成独立 VLESS UUID、TUIC UUID/密码和 HY2 密码，更新服务并发布分享地址。别名留空时随机生成 8 个字符，也可以输入 8–64 位字母、数字、短横线或下划线。别名本身即访问凭据，建议使用难猜的长字符串。每份分享仍按客户端格式提供五节点；兼容节点与安全节点共享本份分享账号，不共享自用账号。可提前撤销。已过期或已撤销记录显示“删除记录”，也可点击“清理全部已失效记录”；有效分享须先撤销。最多保留 128 条可见记录，删除历史记录后即可释放名额。清理仅更新记录和页面，不重启核心；若服务端尚未移除该账号，会拒绝删除并等待既有撤销流程完成。随机数或账号校验失败时，不替换原账号文件。
 
-在自用面板的“限时分享”中，找到对应记录，点“续期”，输入增加的分钟数，再点“确认续期”。有效记录从原到期时间累加，已自然到期并仍保留的记录从服务端办理时起算。每次可增加 1–527040 分钟。原分享地址、已导入节点的 UUID 和密码继续使用。保活会备份、重启核心并更新到期守护和订阅，现有连接会短暂中断。面板显示“分享已续期”后可查看新到期时间。已撤销、已删除的记录不能续期。
+在自用面板的“限时分享”中，找到对应记录，点“续期”，输入增加的分钟数，再点“确认续期”。有效记录从原到期时间累加，已自然到期并仍保留的记录从服务端办理时起算。每次可增加 1–527040 分钟。原分享地址、已导入节点的 UUID 和密码继续使用。保活会备份、重启核心并更新到期守护和订阅，现有连接会短暂中断。面板显示“分享已续期”后可查看新到期时间。
+
+已撤销但保留的记录可点“恢复并续期”，输入时长，勾选重新授权提示，再点“确认恢复并续期”。恢复从服务端办理时重新计时，不叠加撤销前的剩余时间。**原链接及先前导入的节点全部重新有效**，如果原凭据泄露，请另建分享。普通续期不会解除撤销；删除或清理记录后不能再恢复。后台会复核分享 ID、上次到期时间和撤销时间，页面过时或重复提交时需刷新。
+
+首次安装可选择网站域名。已安装服务可从菜单 6 或面板更换，菜单 7 显式迁回默认站点。只有节点证书仍含旧网站名时才复用私钥重签为独立的 `node.internal`；此时必须更新订阅。网站 HTTPS 仍申请并续期公共证书。路径、备份和故障恢复见 [网站迁移说明](WEBSITE-MIGRATION.md)。
 
 已删除记录的 ID 和短链接 SHA-256 保存在站外私有 `share-retired.json`（600），不包含分享名称和协议凭据，不计入可见记录数，用于避免旧地址重新分配。不要手动删除该文件；恢复时随其他私有状态一起恢复。已有私有备份仍保留删除前记录，按原备份策略由管理员管理。
 
@@ -96,7 +102,7 @@ Mihomo 配置需要支持 TUIC 的内核，不代表旧 Clash 内核支持 TUIC�
 | Mihomo | `v1.19.34` | `fingerprint` 是证书 DER 的 SHA-256，不是公钥/SPKI SHA-256；`skip-cert-verify:false`、`reduce-rtt:false` |
 | FlClash | `v0.9.4`，内置核心子模块提交 `5b453f80dbcee6b3ecfb0415bcace24a48c88707` | 核心源码具备同一 TUIC 指纹验证链；FlClash GUI 本身未运行 |
 
-v2rayN 当前版本已不是旧 `ProfileItemDtoJson` 订阅数组结构。`InnerFmt.ResolveSingle()` 解析 `v2rayn://协议/base64url(JSON)`，要求 `ConfigVersion:4`。TUIC 使用 `ConfigType:8`、`CoreType:24`，UUID 放在 `Username`，密码放在 `Password`，拥塞控制放在 `ProtoExtraObj.CongestionControl`。仅写 `CertSha` 不足以保证 sing-box 应用信任材料，因此这里使用 `Cert` PEM。
+本次核对的 v2rayN 7.25.6 已不是旧 `ProfileItemDtoJson` 订阅数组结构。`InnerFmt.ResolveSingle()` 解析 `v2rayn://协议/base64url(JSON)`，要求 `ConfigVersion:4`。TUIC 使用 `ConfigType:8`、`CoreType:24`，UUID 放在 `Username`，密码放在 `Password`，拥塞控制放在 `ProtoExtraObj.CongestionControl`。仅写 `CertSha` 不足以保证 sing-box 应用信任材料，因此这里使用 `Cert` PEM。
 
 NekoBox 的 TUIC 标准 URI 解析器不导入 CA PEM；它的节点设置虽有 `caText`，不能据此假定 URI 中任意 `cert=` 参数有效。原地址的 NekoBox 分支使用 `RawUpdater.parseJSON()` 支持的 `outbounds`，经 `ConfigBean` / `CustomSingBoxOption` 保留原 TLS JSON。禁用全局“跳过证书验证”，避免用户配置覆盖安全意图。
 
@@ -104,7 +110,7 @@ Mihomo 的 `fingerprint` 与 `client-fingerprint:chrome` 完全不同。其指�
 
 ### 导入
 
-1. v2rayN 7.25.6：订阅分组设置 → 新增 → URL 填菜单 2 的 64 位自用订阅地址或面板创建的有效分享地址 → 更新订阅。TUIC 使用 sing-box。原生导出时选择 v2rayN 原生格式；转回普通 `tuic://` 分享格式可能丢掉 PEM。旧版不支持原生格式时，可尝试支持 sing-box outbound 自定义订阅的功能，或使用同一订阅中明确标注“不验证证书”的兼容节点，不能声称任意旧版安全兼容。
+1. v2rayN 7.25.6：订阅分组设置 → 新增 → URL 填菜单 2 的 64 位自用订阅地址或面板创建的有效分享地址 → 更新订阅。TUIC 使用 sing-box。原生导出时选择 v2rayN 原生格式；转回普通 `tuic://` 分享格式可能丢掉 PEM。旧版不支持原生格式时，可尝试支持 sing-box outbound 自定义订阅的功能，或使用同一订阅中明确标注 `[SkipVerify]`的兼容节点，不能声称任意旧版安全兼容。
 2. NekoBox 1.4.2：分组 → 新建订阅分组 → 填同一个 64 位自用地址或有效分享地址 → 更新。节点类型显示自定义 sing-box outbound 是预期行为，证书在 JSON 内。普通 URI 导出不能替代这个订阅。
 3. FlClash：配置/Profiles → 添加远程配置 → 填同一个 64 位自用地址或有效分享地址 → 更新并启用配置。不要自行覆盖 `skip-cert-verify` 或删除 `fingerprint`。
 
@@ -131,7 +137,8 @@ Mihomo 的 `fingerprint` 与 `client-fingerprint:chrome` 完全不同。其指�
 | `unbound_start.sh` | 证书生成、配置生成、主循环、命令行 | 重用私有状态；检查证书变化；保活重启时同步订阅；新增 `--restart` / `--change-ports`；五分钟维护间隔内轮询面板请求 |
 | `unbound_start.sh` | `download_unbound_binary()` | 保持 URL/名称，增加 HTTP 错误检查和下载失败返回，避免把错误页当二进制 |
 | `lib/unbound-secure.sh` | 全文件 | 共用证书、备份、订阅、HTTPS handler、受控进程重启、端口更换与失败恢复；入口 644、站内发布目录 700/600；FreeBSD 使用分开的 ps 输出参数，清理本服务 sleep 子进程；构建时嵌入两个产物，服务器不依赖第三个脚本 |
-| `lib/unbound-shares.sh` | 全文件 | 分享账本、独立账号生成/筛选、专用订阅、到期同步和核心期限守护；内嵌两个混淆产物 |
+| `lib/unbound-web.sh`、`lib/unbound-migrate.sh` | `secure_install_domain_selection()`、`secure_web_change()`、`secure_web_retire()` | 首装选站、域名迁移（菜单 6）、恢复默认（菜单 7）、校验证书、启动器和历史备份移交 |
+| `lib/unbound-shares.sh` | `secure_share_edit()` 等 | 分享账本、自选路径、独立账号、到期同步、撤销、续期和已撤销记录的显式恢复 |
 | `lib/sub-router.php` | 全文件 | 原订阅地址的客户端分流、浏览器面板、可选密码和会话、CSRF、固定请求队列及状态显示；构建时一起嵌入两个产物 |
 | `lib/public-index.html` | 全文件 | 根目录环保宣传页，手机/电脑响应式；替换原首页前备份，不含服务链接或秘密 |
 | `tools/build_obfuscated.py` | 全文件 | 把共用代码嵌入两个脚本，gzip + base64 混淆，保留菜单 stdin、脚本路径和命令行参数；这不是加密 |
@@ -144,7 +151,18 @@ Mihomo 的 `fingerprint` 与 `client-fingerprint:chrome` 完全不同。其指�
 
 每次迁移/重启/换端口前创建私有备份，命令输出恢复目录；`last-backup` 记录最近一次路径。备份包括 `site.tgz`（logs、public_html）、旧状态文件、平台端口清单、重启前恢复用配置及私有诊断日志。备份包含服务器秘密，只能经 SSH 保存。
 
-恢复时先停止**这个目录的**保活和 unbound 进程，根据 `port-snapshot`/`ports.txt` 恢复平台原端口；用 `tar -xzpf` 将 `site.tgz` 解压到站点目录，`-p` 用于恢复原权限，避免 077 umask 使网站 PHP 变成 600 而返回 404。将存在的旧状态文件恢复到私有目录；原来不存在的新增 `secure-sub.php`、`.salksd-data/` 要移到私有备份中。再从原来的运行目录启动恢复后的 `unbound_start.sh`。不要执行初始化系统。对首次旧版迁移，原脚本的临时证书已经被删除，无法保证回到曾经驻留内存中的那张旧证书。首次人工备份的压缩包含站点目录这一层，须解压到 `$HOME/domains`；脚本自动备份含 `logs/public_html`，须解压到对应站点目录。
+**恢复到当前网站**：先按 `~/.config/salksd/active-site` 确认目标域名。优先选择迁移完成后的完整恢复点，先备份当前状态，核实端口清单、证书、身份和分享撤销记录。不要把迁移前的 `active-site`、`website.json`、启动器或 HTTP 发布包直接覆盖回来。换回默认网站应使用菜单 7 或 `--default-domain`。详见 [迁移恢复说明](WEBSITE-MIGRATION.md#recovery)。
+
+`site.tgz` 等文件可能带存储编码。先在私有位置检查归档，以下命令仅读取，不覆盖当前服务：
+
+```bash
+set -o pipefail
+site=$(cat "$HOME/.config/salksd/active-site")
+backup=$(cat "$HOME/.config/salksd/$site/last-backup")
+bash "$HOME/domains/$site/logs/unbound_start.sh" --decode-file "$backup/site.tgz" | tar -tzf - >/dev/null
+```
+
+核对无误后，只停止当前目录的保活和核心。将解码后的归档用 `tar -xzpf -` 提取到单独的私有暂存目录，保留网站权限。脚本自动备份含 `logs/`、`public_html/`，人工备份可能多一层目录。按当前域名选择性恢复服务文件和站外状态，保留当前站点证书和启动路径，根据 `port-snapshot` / `ports.txt` 核对端口。启动相匹配的保活版本，重新生成订阅并核对 HTTPS。不要执行初始化系统。原始旧版脚本删除了临时证书时，无法从磁盘恢复当时仅在内存中的证书。
 
 源码回滚可以直接取指定基线的两个文件。部署分支须重新生成与该源码对应的混淆产物；仅回滚 main 不会改变已经安装的服务器脚本。发布已获用户授权，使用 Git-think 身份完成普通提交/推送。发布前 main 的 `5c208aa` 和 unbound 的 `1e849da` 保留在各自历史中，未强制推送。
 

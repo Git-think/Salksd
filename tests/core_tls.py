@@ -1,4 +1,3 @@
-from storage_codec import read as stored_read, write as stored_write
 #!/usr/bin/env python3
 """Local TUIC/HY2 handshakes against real cores; no VPS or production credentials.
 
@@ -16,11 +15,28 @@ import subprocess
 import threading
 import time
 
+from storage_codec import read as stored_read
+
 
 def free_port():
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
         return sock.getsockname()[1]
+
+
+def wait_for_proxy(client, port, tag):
+    # The listener can exist before the mixed protocol handler accepts SOCKS5.
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline and client.poll() is None:
+        try:
+            with socket.create_connection(('127.0.0.1', port), timeout=1) as sock:
+                sock.sendall(b'\x05\x01\x00')
+                if sock.recv(2) == b'\x05\x00':
+                    return
+        except OSError:
+            pass
+        time.sleep(.2)
+    raise AssertionError(tag + ' SOCKS5 listener did not become ready')
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -74,6 +90,7 @@ def main():
     logs = []
     results = []
     env = os.environ.copy()
+    env.update(GOMAXPROCS='2', GOMEMLIMIT='64MiB')
     for key in ['HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','http_proxy','https_proxy','all_proxy']:
         env.pop(key, None)
     try:
@@ -104,7 +121,7 @@ def main():
                         node = copy.deepcopy(next(o for o in mihomo['proxies'] if o['type']==protocol))
                         node['port'] = ports[protocol]
                         if scenario == 'wrong-trust': node['fingerprint'] = '0'*64
-                        cfg = {'mixed-port':port,'allow-lan':False,'log-level':'error','mode':'rule',
+                        cfg = {'mixed-port':port,'allow-lan':False,'log-level':'warning','mode':'rule',
                                'proxies':[node], 'rules':['MATCH,'+node['name']]}
                         path = output/(tag+'.json')
                         path.write_text(json.dumps(cfg), encoding='utf-8')
@@ -112,13 +129,19 @@ def main():
                     log = open(output/(tag+'.log'), 'w'); logs.append(log)
                     client = subprocess.Popen(command, stdout=log, stderr=log, env=env)
                     processes.append(client)
-                    time.sleep(1)
-                    assert client.poll() is None, tag+' failed to start'
+                    wait_for_proxy(client, port, tag)
                     result = subprocess.run([args.curl,'--silent','--show-error','--max-time','8','--noproxy','',
                         '--socks5-hostname','127.0.0.1:'+str(port),'http://127.0.0.1:'+str(web.server_port)+'/'],
                         capture_output=True, env=env)
                     success = result.returncode==0 and result.stdout==b'TLS_IDENTITY_OK'
                     assert success == (scenario=='correct'), tag+' unexpected handshake result'
+                    if scenario != 'correct':
+                        # A stopped process, a refused port or a timeout cannot prove TLS rejection.
+                        reason = ('certificate fingerprints do not match' if engine == 'mihomo'
+                                  else 'not wrong.example' if scenario == 'wrong-sni'
+                                  else 'signed by unknown authority')
+                        trace = (output / (tag+'.log')).read_text(encoding='utf-8', errors='replace')
+                        assert reason in trace and client.poll() is None, tag+' missing TLS rejection evidence'
                     results.append({'engine':engine,'protocol':protocol,'case':scenario,'passed':True})
                     print('PASS', tag, flush=True)
                     client.terminate()

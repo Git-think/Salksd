@@ -13,7 +13,7 @@ secure_shares_validate() {
     secure_jq -e 'def uuid: test("^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-8[0-9a-f]{3}-[0-9a-f]{12}$");
       def timestamp: type=="number" and .>=0 and floor==.;
       type=="array" and length<=128 and all(.[];
-      (.id|test("^[0-9a-f]{32}$")) and (.token|test("^[A-Za-z0-9_-]{8}$")) and
+      (.id|test("^[0-9a-f]{32}$")) and (.token|test("^[A-Za-z0-9_-]{8,64}$")) and
       (.label|type)=="string" and (.label|length)<=80 and (.created_at|timestamp) and
       (.expires_at|timestamp) and (.revoked_at|timestamp) and
       (.vless_uuid|uuid) and (.tuic_uuid|uuid) and
@@ -47,6 +47,8 @@ secure_retired_validate() {
 
 secure_share_token_available() {
     local token=$1 hash
+    [[ "$token" =~ ^[A-Za-z0-9_-]{8,64}$ ]] || return 1
+    [[ ! -f "$SECURE_STATE/token" || "$token" != "$(secure_read "$SECURE_STATE/token")" ]] || return 1
     [[ ! -f "$SECURE_STATE/legacy-token" || "$token" != "$(secure_read "$SECURE_STATE/legacy-token")" ]] || return 1
     secure_jq -e --arg token "$token" 'all(.[]; .token!=$token)' "$SECURE_STATE/shares.json" >/dev/null || return 1
     hash=$(printf '%s' "$token" | openssl dgst -sha256 -r | awk '{print $1}') || return 1
@@ -119,12 +121,17 @@ secure_share_edit() (
         if secure_jq -e --arg id "$id" 'any(.[]; .id==$id)' "$SECURE_STATE/shares.json" >/dev/null; then return 0; fi
         secure_jq -e --arg id "$id" 'all(.[]; .id!=$id)' "$SECURE_STATE/share-retired.json" >/dev/null || return 1
         secure_jq -e 'length<128' "$SECURE_STATE/shares.json" >/dev/null || return 1
-        for attempt in {1..16}; do
-            token=$(openssl rand -base64 6) || return 1
-            token=$(printf '%s' "$token" | tr '+/' '-_' | tr -d '\r\n') || return 1
-            [[ "$token" =~ ^[A-Za-z0-9_-]{8}$ ]] || return 1
-            secure_share_token_available "$token" && break
-        done
+        token=$(secure_jq -er '(.alias // "")|select(type=="string")' "$request") || return 1
+        if [[ -n "$token" ]]; then
+            [[ "$token" =~ ^[A-Za-z0-9_-]{8,64}$ ]] || return 1
+        else
+            for attempt in {1..16}; do
+                token=$(openssl rand -base64 6) || return 1
+                token=$(printf '%s' "$token" | tr '+/' '-_' | tr -d '\r\n') || return 1
+                [[ "$token" =~ ^[A-Za-z0-9_-]{8}$ ]] || return 1
+                secure_share_token_available "$token" && break
+            done
+        fi
         secure_share_token_available "$token" || return 1
         vless_uuid=$(secure_share_uuid) || return 1
         tuic_uuid=$(secure_share_uuid) || return 1
@@ -136,16 +143,22 @@ secure_share_edit() (
           '. + [{id:$request[0].id,token:$token,label:$request[0].label,created_at:$now,
             expires_at:($now+$request[0].duration),revoked_at:0,vless_uuid:$v,tuic_uuid:$t,
             tuic_password:$tp,hy2_password:$hp}]' "$SECURE_STATE/shares.json" > "$next" || return 1
-    elif [[ "$action" == --share-renew ]]; then
-        # Compare the expiry the owner saw. Replaying the same request cannot add time twice.
-        secure_jq -e --slurpfile req "$request" --slurpfile retired "$SECURE_STATE/share-retired.json" --argjson now "$now" '
-          $req[0] as $r |
+    elif [[ "$action" == --share-renew || "$action" == --share-restore ]]; then
+        # Recheck the state shown to the owner under the operation lock. Only a
+        # separate, explicitly confirmed restore can re-enable a revoked grant.
+        secure_jq -e --slurpfile req "$request" --slurpfile retired "$SECURE_STATE/share-retired.json" \
+          --arg action "$action" --argjson now "$now" '
+          $req[0] as $r | ($action=="--share-restore") as $restore |
           if (($r.share_id|test("^[0-9a-f]{32}$")) and ($r.previous_expiry|type)=="number" and
               ($r.duration|type)=="number" and $r.duration>=60 and $r.duration<=31622400 and
               ($r.duration|floor)==$r.duration and ($r.duration%60)==0 and
               all($retired[0][]; .id!=$r.share_id) and
-              any(.[]; .id==$r.share_id and .revoked_at==0 and .expires_at==$r.previous_expiry))
-          then map(if .id==$r.share_id then .expires_at=(([.expires_at,$now]|max)+$r.duration) else . end)
+              any(.[]; .id==$r.share_id and .expires_at==$r.previous_expiry and
+                (if $restore then .revoked_at>0 and .revoked_at==$r.previous_revoked_at
+                 else .revoked_at==0 and ($r|has("previous_revoked_at")|not) end)))
+          then map(if .id==$r.share_id then
+              .expires_at=((if $restore then $now else ([.expires_at,$now]|max) end)+$r.duration) | .revoked_at=0
+            else . end)
           else error("share cannot be renewed") end' "$SECURE_STATE/shares.json" > "$next" || return 1
     elif [[ "$action" == --share-revoke ]]; then
         id=$(secure_jq -er '.share_id|select(test("^[0-9a-f]{32}$"))' "$request") || return 1

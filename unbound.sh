@@ -34,10 +34,8 @@ elif [[ "$HOSTNAME" =~ useruno ]]; then
 else
     CURRENT_DOMAIN="serv00.net"
 fi
-WORKDIR="${HOME}/domains/api.${USERNAME}.${CURRENT_DOMAIN}/logs"
-FILE_PATH="${HOME}/domains/api.${USERNAME}.${CURRENT_DOMAIN}/public_html"
-TLS_SERVER_NAME="api.${USERNAME}.${CURRENT_DOMAIN}"
-mkdir -p "$FILE_PATH" && chmod 777 "$WORKDIR" "$FILE_PATH" >/dev/null 2>&1
+secure_web_installer_paths || { red '网站设置无法读取，停止以避免使用错误目录。'; exit 1; }
+TLS_SERVER_NAME=''
 command -v curl &>/dev/null && COMMAND="curl -so" || command -v wget &>/dev/null && COMMAND="wget -qO" || { red "Error: neither curl nor wget found, please install one of them." >&2; exit 1; }
 
 check_port () {
@@ -45,7 +43,7 @@ check_port () {
 }
 
 check_website() {
-FULL_DOMAIN="api.${USERNAME}.${CURRENT_DOMAIN}"
+FULL_DOMAIN="$SITE_DOMAIN"
 CURRENT_SITE=$(devil www list | awk -v domain="$FULL_DOMAIN" '$1 == domain && $2 == "php"')
 if [ -n "$CURRENT_SITE" ]; then
     green "已存在 ${FULL_DOMAIN} 的PHP站点，无需修改"
@@ -53,16 +51,20 @@ else
     EXIST_SITE=$(devil www list | awk -v domain="$FULL_DOMAIN" '$1 == domain')
     
     if [ -n "$EXIST_SITE" ]; then
+        if [[ "$FULL_DOMAIN" != "api.${USERNAME}.${CURRENT_DOMAIN}" ]]; then
+            red '自选域名已用于其他类型网站，未覆盖；请使用空闲域名。'
+            return 1
+        fi
         devil www del "$FULL_DOMAIN" >/dev/null 2>&1
-        devil www add "$FULL_DOMAIN" php "$HOME/domains/$FULL_DOMAIN" >/dev/null 2>&1
+        devil www add "$FULL_DOMAIN" php "$HOME/domains/$FULL_DOMAIN" >/dev/null 2>&1 || return 1
         green "已删除旧的站点并添加新的php站点"
     else
-        devil www add "$FULL_DOMAIN" php "$HOME/domains/$FULL_DOMAIN" >/dev/null 2>&1
+        devil www add "$FULL_DOMAIN" php "$HOME/domains/$FULL_DOMAIN" >/dev/null 2>&1 || return 1
         green "已创建新PHP站点 ${FULL_DOMAIN}"
     fi
 fi
 
-secure_install_landing || return 1
+secure_install_landing && secure_web_remember_site || return 1
 }
 
 secure_fetch_worker() {
@@ -82,6 +84,17 @@ restart_unbound() {
     secure_fetch_worker && bash "$WORKDIR/unbound_start.sh" --restart
 }
 
+change_website() {
+    local domain
+    read -r -p "新网站域名（当前 $WEBSITE_DOMAIN，不含 https://）：" domain || return 1
+    secure_web_valid "${domain,,}" || { red '请输入有效的纯域名。'; return 1; }
+    secure_fetch_worker && bash "$WORKDIR/unbound_start.sh" --change-domain "${domain,,}"
+}
+
+restore_default_website() {
+    secure_fetch_worker && bash "$WORKDIR/unbound_start.sh" --default-domain
+}
+
 changge_ports() {
     reading "更换本服务的三个端口并保留订阅地址，确定继续吗？【y/n】: " choice
     case "${choice:-y}" in
@@ -99,6 +112,7 @@ read_variables() {
 
 install_unbound() (
 secure_process_guard 5 || return 1
+secure_install_domain_selection || return 1
 declare -A FILE_MAP
 secure_init && secure_backup || return 1
 mkdir "$SECURE_STATE/operation.lock" 2>/dev/null || { echo '已有服务操作在进行。' >&2; return 1; }
@@ -232,7 +246,7 @@ public_key=$(echo "${output}" | awk '/PublicKey:/ {print $2}')
 [[ "$PROXYIP" == "true" ]] && SNI="time.is" || SNI="www.cerebrium.ai"
 secure_prepare_certificate || return 1
   
-add_ssl_cert
+add_ssl_cert || return 1
 yellow "获取可用IP中,请稍等..."
 available_ip=$(get_ip)
 secure_validate_state || { red "现有认证、Reality 密钥、IP 或端口格式无效，停止生成配置。"; return 1; }
@@ -450,13 +464,14 @@ echo "$IP"
 
 add_ssl_cert() {
   local IP=$(devil vhost list | awk '/^[0-9]/ {print $1; exit}')
-  local DOMAIN="api.${USERNAME}.${CURRENT_DOMAIN}"
+  local DOMAIN="$WEBSITE_DOMAIN"
   yellow "正在为域名 ${DOMAIN} 申请证书..."
   devil ssl www del "${IP}" "${DOMAIN}" >/dev/null 2>&1
   if devil ssl www add "${IP}" le le "${DOMAIN}"; then
     green "证书申请成功！"
   else
     red "证书申请失败。"
+    return 1
   fi
 }
 
@@ -465,8 +480,8 @@ echo ""
 secure_seal "$FILE_PATH/list.txt" || return 1
 QR_URL="https://00.ssss.nyc.mn/qrencode"  
 $COMMAND "${WORKDIR}/qrencode" "$QR_URL" && chmod +x "${WORKDIR}/qrencode"
-V2rayN_LINK="https://api.${USERNAME}.${CURRENT_DOMAIN}/p07"
-AUTO_LINK="https://api.${USERNAME}.${CURRENT_DOMAIN}/${SUB_TOKEN}"
+V2rayN_LINK="https://${WEBSITE_DOMAIN}/p07"
+AUTO_LINK="https://${WEBSITE_DOMAIN}/${SUB_TOKEN}"
 secure_publish || return 1
 local generation
 generation=$(cat "$SECURE_STATE/current")
@@ -596,8 +611,8 @@ secure_read "${FILE_PATH}/list.txt"
 secure_tokens || return 1
 RE_SUB_TOKEN=$SECURE_TOKEN
 echo ""
-"${WORKDIR}/qrencode" -m 2 -t UTF8 "https://api.${USERNAME}.${CURRENT_DOMAIN}/${RE_SUB_TOKEN}"
-yellow "\n自适应节点订阅链接: https://api.${USERNAME}.${CURRENT_DOMAIN}/${RE_SUB_TOKEN}\n二维码和节点订阅链接适用于V2rayN/Nekoray/ShadowRocket/Clash/Sing-box/karing/Loon/sterisand 等\n"
+"${WORKDIR}/qrencode" -m 2 -t UTF8 "https://${WEBSITE_DOMAIN}/${RE_SUB_TOKEN}"
+yellow "\n自适应节点订阅链接: https://${WEBSITE_DOMAIN}/${RE_SUB_TOKEN}\n二维码和节点订阅链接适用于V2rayN/Nekoray/ShadowRocket/Clash/Sing-box/karing/Loon/sterisand 等\n"
 }
 
 menu() {
@@ -616,9 +631,13 @@ menu() {
   echo  "==============="
   green "5. 重启服务（自动检测并迁移旧版）"
   echo  "==============="
+  green "6. 更换网站域名（验证 HTTPS 后切换）"
+  echo  "==============="
+  green "7. 恢复默认网站域名"
+  echo  "==============="
   red "0. 退出脚本"
   echo "==========="
-  reading "请输入选择(0-5): " choice
+  reading "请输入选择(0-7): " choice
   echo ""
   case "${choice:-1}" in
       1) install_unbound ;;
@@ -626,14 +645,18 @@ menu() {
       3) changge_ports ;;
       4) reset_system ;;
       5) restart_unbound ;;
+      6) change_website ;;
+      7) restore_default_website ;;
       0) exit 0 ;;
-      *) red "无效的选项，请输入 0 到 5" ;;
+      *) red "无效的选项，请输入 0 到 7" ;;
   esac
 }
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
     case "${1:-}" in
         --restart) restart_unbound ;;
         --change-ports) secure_fetch_worker && bash "$WORKDIR/unbound_start.sh" --change-ports "${2:-all}" ;;
+        --change-domain) secure_web_valid "${2:-}" && secure_fetch_worker && bash "$WORKDIR/unbound_start.sh" --change-domain "$2" ;;
+        --default-domain) restore_default_website ;;
         *) menu ;;
     esac
 fi

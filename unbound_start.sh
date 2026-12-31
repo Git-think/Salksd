@@ -29,6 +29,7 @@ load_config() {
     if [ -f "$conf_file" ]; then
         # Decode the entire file content and evaluate it to export variables
         secure_load_keepalive "$conf_file" || return 1
+        secure_init || return 1
         
         return 0
     else
@@ -209,9 +210,9 @@ EOF
     log_message "unbound.conf generated successfully."
 }
 
-check_ssl_cert() {
+check_ssl_cert_for_domain() {
     log_message "Checking SSL certificate..."
-    local CERT_INFO=$(devil ssl www list | grep "api.${USERNAME}.${CURRENT_DOMAIN}")
+    local CERT_INFO=$(devil ssl www list | awk -v domain="$1" '$NF==domain')
     if [ -n "$CERT_INFO" ]; then
         local EXPIRE_DATE=$(echo "$CERT_INFO" | awk '{print $4}')
         local IP_ADDRESS=$(echo "$CERT_INFO" | awk '{print $6}')
@@ -233,8 +234,16 @@ check_ssl_cert() {
             log_message "Certificate for $DOMAIN is valid for $DAYS_TO_EXPIRE more days."
         fi
     else
-        log_message "No SSL certificate found for api.${USERNAME}.${CURRENT_DOMAIN}."
+        log_message "No SSL certificate found for $1."
     fi
+}
+
+check_ssl_cert() {
+    local domain
+    while IFS= read -r domain; do
+        secure_web_valid "$domain" || continue
+        check_ssl_cert_for_domain "$domain"
+    done < <(secure_web_hosts | sort -u)
 }
 
 # --- Ensure Required Ports ---
@@ -255,6 +264,8 @@ case "${1:-}" in
     --share-watch) secure_init && secure_share_watch "${2:-}"; exit $? ;;
     --ensure-running) secure_subscription_wake; exit $? ;;
     --restart|--change-ports) secure_operation "$1" "${2:-all}"; exit $? ;;
+    --change-domain) secure_web_cli "${2:-}"; exit $? ;;
+    --default-domain) secure_operation --default-domain; exit $? ;;
 esac
 secure_process_guard 2 || exit 1
 secure_init || exit 1
